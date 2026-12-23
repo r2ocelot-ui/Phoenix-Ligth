@@ -21,6 +21,7 @@ from app.core.database import SessionLocal, get_db, init_db
 from app.core.body_limit import BodySizeLimitMiddleware
 from app.core.mqtt_client import bus
 from app.core.security import verify_password
+from app.core.version import APP_VERSION, BUILD_ID
 from app.models.user import User
 from app.services import ip_guard, role_store
 from app.services.seed import seed_demo_admin, seed_demo_cabinets
@@ -122,7 +123,7 @@ async def ip_guard_dependency(
         raise HTTPException(status_code=403, detail=f"Acceso bloqueado: {reason}")
 
 
-app = FastAPI(title=settings.app_name, version="0.1.0", lifespan=lifespan)
+app = FastAPI(title=settings.app_name, version=APP_VERSION, lifespan=lifespan)
 _HTTP_GUARD = [Depends(ip_guard_dependency)]
 
 app.add_middleware(BodySizeLimitMiddleware, max_bytes=settings.max_body_mb * 1024 * 1024)
@@ -207,7 +208,6 @@ app.include_router(realtime.router, prefix=settings.api_v1_prefix)
 
 @app.get("/health")
 async def health() -> dict:
-    from app.core.version import APP_VERSION, BUILD_ID
     return {"status": "ok", "service": settings.app_name,
             "version": APP_VERSION, "build": BUILD_ID}
 

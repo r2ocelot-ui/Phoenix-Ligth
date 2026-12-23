@@ -4108,7 +4108,7 @@
       if (d.session_idle_minutes) state.idleMinutes = d.session_idle_minutes;
       if (d.timezone) state.tz = d.timezone;  // zona horaria del despliegue (reloj en hora local)
       // Versión/build: para saber de un vistazo si estás en la última.
-      const tag = [d.version ? `v${d.version}` : "", d.build ? `build ${d.build}` : ""].filter(Boolean).join(" · ");
+      const tag = [d.version || "", d.build ? `build ${d.build}` : ""].filter(Boolean).join(" · ");
       const bt = $("#build-tag"); if (bt) bt.textContent = tag;
       const lb = $("#login-build"); if (lb && tag) lb.textContent = `PHOENIX LIGHT · ${tag}`;
       if (d.demo_mode && d.demo_username) {

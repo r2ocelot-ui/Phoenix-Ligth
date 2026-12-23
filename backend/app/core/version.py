@@ -1,7 +1,7 @@
 """Identificador de versión/build del backend.
 
-``APP_VERSION`` es la versión semántica (la subimos a mano en saltos
-importantes). ``BUILD_ID`` es el hash corto del commit actual, calculado al
+``APP_VERSION`` es la versión en curso con la nomenclatura V.R.P de
+``docs/VERSIONS.md`` (se sube a mano al cerrar una versión, revisión o parche). ``BUILD_ID`` es el hash corto del commit actual, calculado al
 arrancar: así el panel puede mostrar si estás en la última o te falta
 recargar/hacer pull. Si no hay git (despliegue empaquetado), cae a "dev"
 o a lo que haya en el fichero ``BUILD`` opcional de la raíz.
@@ -9,7 +9,7 @@ o a lo que haya en el fichero ``BUILD`` opcional de la raíz.
 import subprocess
 from pathlib import Path
 
-APP_VERSION = "0.1.0"
+APP_VERSION = "V1.R1"
 
 _ROOT = Path(__file__).resolve().parents[3]  # raíz del repo
 

@@ -18,6 +18,7 @@
     });
   }
   function $(s) { return document.querySelector(s); }
+  // OJO: el tercer parámetro es HTML. Con datos del backend, pásalo por esc().
   function el(tag, cls, html) { const n = document.createElement(tag); if (cls) n.className = cls; if (html != null) n.innerHTML = html; return n; }
   // Escapa texto del backend/usuario antes de interpolarlo en innerHTML. Sin
   // esto, un nombre de cuadro/luminaria o un User-Agent con HTML ejecutaría JS
@@ -39,8 +40,14 @@
   }
   // Descarga client-side de un CSV (para informes/Excel). BOM para que Excel
   // abra bien los acentos. Sin backend ni tocar auth.
+  // Excel ejecuta como fórmula un texto que empiece por = + - @ (p. ej. una
+  // calle "=HYPERLINK(…)"): se antepone ' y la importación lo deshace.
   function downloadCSV(filename, headers, rows) {
-    const cell = (s) => `"${String(s == null ? "" : s).replace(/"/g, '""')}"`;
+    const cell = (v) => {
+      let s = String(v == null ? "" : v);
+      if (typeof v === "string" && /^[=+\-@\t\r]/.test(s)) s = "'" + s;
+      return `"${s.replace(/"/g, '""')}"`;
+    };
     const lines = [headers.map(cell).join(",")].concat(rows.map(r => r.map(cell).join(",")));
     const blob = new Blob(["﻿" + lines.join("\r\n")], { type: "text/csv;charset=utf-8" });
     const a = el("a"); a.href = URL.createObjectURL(blob); a.download = filename;
@@ -74,6 +81,11 @@
   }
   function fmt(t, key, unit, d = 1) { const v = t?.[key]; return v == null ? "—" : Number(v).toFixed(d) + unit; }
 
+  // `detail` es un texto, o una lista de {loc, msg} en los errores de validación.
+  function errorText(data) {
+    if (!Array.isArray(data.detail)) return data.detail || data.error;
+    return data.detail.map(d => `${(d.loc || []).slice(1).join(" › ")}: ${d.msg}`).join(" · ");
+  }
   async function api(path, opts = {}) {
     opts.headers = Object.assign({ "Content-Type": "application/json" }, opts.headers || {});
     if (state.token) opts.headers["Authorization"] = "Bearer " + state.token;
@@ -81,7 +93,7 @@
     const r = await fetch(API + path, opts);
     if (r.status === 401) { logout(); throw new Error("Sesión expirada"); }
     const data = await r.json().catch(() => ({}));
-    if (!r.ok) throw new Error(data.detail || data.error || ("HTTP " + r.status));
+    if (!r.ok) throw new Error(errorText(data) || ("HTTP " + r.status));
     return data;
   }
 
@@ -200,7 +212,10 @@
   // ====== Patrón de 9 puntos (estilo móvil) ============
   // Widget reutilizable: rejilla 3×3 + línea SVG. Captura el trazo con
   // pointer events (ratón y táctil) y reporta la secuencia "0..8" vía onChange.
-  function makePatternPad(onChange) {
+  // onChange(seq) en cada punto; onEnd(seq) al levantar el dedo. Lo que se envía
+  // al servidor va SIEMPRE en onEnd: cada patrón a medias cuenta como un intento
+  // fallido y acaba bloqueando la cuenta.
+  function makePatternPad(onChange, onEnd) {
     const wrap = el("div", "pattern-pad");
     const NS = "http://www.w3.org/2000/svg";
     const svg = document.createElementNS(NS, "svg"); svg.setAttribute("class", "pattern-lines"); svg.setAttribute("viewBox", "0 0 300 300");
@@ -216,7 +231,7 @@
     const hit = (x, y) => { for (let i = 0; i < 9; i++) { const r = dots[i].getBoundingClientRect(); const cx = r.left + r.width / 2, cy = r.top + r.height / 2, rad = r.width * 0.5; if ((x - cx) ** 2 + (y - cy) ** 2 <= rad * rad) return i; } return -1; };
     const reset = () => { seq = []; dots.forEach(d => d.classList.remove("on")); poly.setAttribute("points", ""); onChange && onChange(""); };
     const move = e => { if (!drawing) return; const i = hit(e.clientX, e.clientY); if (i >= 0) addDot(i); const pr = wrap.getBoundingClientRect(); redraw((e.clientX - pr.left) / pr.width * 300, (e.clientY - pr.top) / pr.height * 300); e.preventDefault(); };
-    const end = () => { if (!drawing) return; drawing = false; redraw(); };
+    const end = () => { if (!drawing) return; drawing = false; redraw(); if (onEnd && seq.length) onEnd(seq.join("")); };
     wrap.addEventListener("pointerdown", e => { reset(); drawing = true; move(e); });
     wrap.addEventListener("pointermove", move);
     window.addEventListener("pointerup", end);
@@ -421,7 +436,7 @@
     if (!hasPin && !hasPattern) { toast("Define primero un PIN o un patrón.", true); return; }
     const modal = el("div", "modal"); modal.id = "lock-modal";
     const card = el("div", "modal-card");
-    card.innerHTML = `<h3>Pantalla bloqueada</h3><p class="desc">Sesión de <strong>${state.me.username}</strong>.</p>`;
+    card.innerHTML = `<h3>Pantalla bloqueada</h3><p class="desc">Sesión de <strong>${esc(state.me.username)}</strong>.</p>`;
     const err = el("div", "err"); err.style.textAlign = "center"; err.style.minHeight = "16px"; err.id = "unlock-err";
     const body = el("div"); card.append(body, err);
 
@@ -463,10 +478,8 @@
           else if (ev.key === "Enter" && pin.length >= 4) tryUnlock({ pin }, "PIN incorrecto");
         };
       } else {
-        let current = "";
-        const pad = makePatternPad(seq => {
-          current = seq;
-          if (seq.length >= 4) { setTimeout(() => tryUnlock({ pattern: current }, "Patrón incorrecto"), 150); }
+        const pad = makePatternPad(null, seq => {
+          if (seq.length >= 4) tryUnlock({ pattern: seq }, "Patrón incorrecto");
         });
         body.append(pad);
         body._key = null;
@@ -511,7 +524,7 @@
 
     const tools = el("div", "row between"); tools.style.marginTop = "10px";
     const counter = el("span", "muted fs-12");
-    const togRow = el("div");
+    const togRow = el("div", "row"); togRow.style.gap = "6px";
     const all = el("button", "btn ghost sm", "Marcar todos");
     const none = el("button", "btn ghost sm", "Desmarcar todos");
     togRow.append(all, none); tools.append(counter, togRow); card.append(tools);
@@ -519,10 +532,10 @@
     const list = el("div", "panel"); list.style.maxHeight = "260px"; list.style.overflow = "auto"; list.style.marginTop = "8px";
     const items = [];
     cabinets.forEach(cab => {
-      const row = el("label", "row between"); row.style.padding = "6px 8px"; row.style.cursor = "pointer";
+      const row = el("label", "row between"); row.style.cssText = "display:flex;flex-wrap:nowrap;margin:0;padding:8px;cursor:pointer";
       const left = el("div");
       left.innerHTML = `<span class="mono">${esc(cab.cabinet_id || cab.code)}</span> · ${esc(cab.name || "—")} <span class="muted fs-11">${esc(cab.zone || "")}</span>`;
-      const cb = el("input"); cb.type = "checkbox"; cb.checked = true;
+      const cb = el("input"); cb.type = "checkbox"; cb.checked = true; cb.style.cssText = "width:auto;flex:none";
       cb.dataset.code = cab.cabinet_id || cab.code;
       row.append(left, cb); list.append(row); items.push(cb);
     });
@@ -783,6 +796,7 @@
     "user.rank_change": "Rango cambiado", "user.promote": "Usuario promocionado",
     "user.permissions": "Permisos actualizados",
     "role.create": "Rango creado", "role.update": "Rango editado", "role.delete": "Rango borrado",
+    "role.backfill": "Permiso nuevo repartido a los rangos",
     "security.ip_banned": "IP baneada", "security.ip_unbanned": "IP desbloqueada",
     "security.siege_on": "Modo siege ON", "security.siege_off": "Modo siege OFF",
     "security.whitelist_add": "IP añadida a whitelist", "security.whitelist_remove": "IP quitada de whitelist",
@@ -1360,7 +1374,7 @@
     c.append(buildBottomPanel(legend));
 
     (async () => {
-      try { window._topology = await api("/topology"); } catch (e) { c.append(el("div", "empty", e.message)); return; }
+      try { window._topology = await api("/topology"); } catch (e) { c.append(el("div", "empty", esc(e.message))); return; }
       window._cmMarkers = {}; window._ptMarkers = {}; window._fitDone = false; window._tileLayer = null;
       // fadeAnimation off + zoomAnimation off → the very first paint also
       // lands at the final size, instead of fading in from a smaller frame.
@@ -1508,7 +1522,7 @@
     const div = el("div"); div.id = "map"; mapWrap.append(div, buildMapStylePicker());
     c.append(mapWrap);
     const legend = el("div", "panel"); legend.id = "legend"; legend.style.marginTop = "12px"; c.append(legend);
-    try { window._topology = await api("/topology"); } catch (e) { c.append(el("div", "empty", e.message)); return; }
+    try { window._topology = await api("/topology"); } catch (e) { c.append(el("div", "empty", esc(e.message))); return; }
     if (window._map) window._map.remove();
     window._cmMarkers = {}; window._ptMarkers = {}; window._fitDone = false; window._tileLayer = null;
     const map = L.map("map", { attributionControl: false }).setView([40.4168, -3.7038], 13);
@@ -1628,7 +1642,7 @@
           m.setLatLng([cab.latitude, cab.longitude]);
           recolorPin(m, "cm", col);
         }
-        const ctrl = has("cabinet:control") ? `<button class="btn sm" id="pop-${cab.code}" style="margin-top:8px;width:100%">Operar</button>` : "";
+        const ctrl = has("cabinet:control") ? `<button class="btn sm" id="pop-${esc(cab.code)}" style="margin-top:8px;width:100%">Operar</button>` : "";
         const infra = [];
         if (tele.cabinet_temp_c != null) infra.push(`🌡️ ${tele.cabinet_temp_c.toFixed(1)}°C`);
         if (tele.door_open != null) infra.push(tele.door_open ? "🚪 abierta" : "🚪 cerrada");
@@ -1680,7 +1694,7 @@
     else { items.push(["#22c55e", "OK"], ["#f59e0b", "Aviso"], ["#ef4444", "Crítico"], ["#64748b", "Offline"]); }
     lg.append(el("div", "muted", "<strong>Leyenda · " + state.mapMode + "</strong>"));
     const row = el("div", "row"); row.style.marginTop = "8px"; row.style.gap = "16px"; row.style.flexWrap = "wrap";
-    items.forEach(([col, lbl]) => { const it = el("div", "row"); it.style.gap = "6px"; it.innerHTML = `<span style="display:inline-block;width:12px;height:12px;border-radius:50%;background:${col};border:1px solid #fff3"></span><span style="font-size:12px">${lbl}</span>`; row.append(it); });
+    items.forEach(([col, lbl]) => { const it = el("div", "row"); it.style.gap = "6px"; it.innerHTML = `<span style="display:inline-block;width:12px;height:12px;border-radius:50%;background:${safeColor(col)};border:1px solid #fff3"></span><span style="font-size:12px">${esc(lbl)}</span>`; row.append(it); });
     lg.append(row);
   }
 
@@ -1704,7 +1718,7 @@
     window._ctrlSel = cur.cabinet_id;
     const p = el("div", "panel");
     p.append(el("label", null, "Cuadro"));
-    const sel = el("select"); ids.forEach(id => { const o = el("option", null, id); o.value = id; if (id === cur.cabinet_id) o.selected = true; sel.append(o); });
+    const sel = el("select"); ids.forEach(id => { const o = el("option", null, esc(id)); o.value = id; if (id === cur.cabinet_id) o.selected = true; sel.append(o); });
     sel.onchange = () => { window._ctrlSel = sel.value; render(); };
     p.append(sel);
 
@@ -1813,7 +1827,7 @@
       // OJO: un <option> sin value devuelve su texto en .value, no "". Hay que
       // fijar value="" para que el filtro "Todos los cuadros" no descarte todo.
       const allCmOpt = el("option", null, "Todos los cuadros"); allCmOpt.value = ""; cmFilter.append(allCmOpt);
-      tp.cabinets.forEach(cab => { const o = el("option", null, `CM${cab.number} · ${cab.name || cab.code}`); o.value = cab.code; cmFilter.append(o); });
+      tp.cabinets.forEach(cab => { const o = el("option", null, `CM${cab.number} · ${esc(cab.name || cab.code)}`); o.value = cab.code; cmFilter.append(o); });
       const counter = el("span", "muted"); counter.style.fontSize = "12px"; counter.style.alignSelf = "center";
       bar.append(search, cmFilter, counter);
       // Exportar / importar (solo ingeniero+: permiso data:transfer).
@@ -1873,7 +1887,7 @@
               + `<td>${pt.street ? esc(pt.street) : "<span class='muted'>—</span>"}${pt.street_number ? " " + esc(pt.street_number) : ""}</td>`
               + `<td><span style="display:inline-block;width:9px;height:9px;border-radius:50%;background:${safeColor(cab.color, "#f97316")};margin-right:5px"></span>CM${cab.number}</td>`
               + `<td>${circ ? "C" + circ.number : "—"}</td>`
-              + `<td><span style="display:inline-block;width:9px;height:9px;border-radius:50%;background:${phaseCol};margin-right:5px"></span>${pt.phase}</td>`
+              + `<td><span style="display:inline-block;width:9px;height:9px;border-radius:50%;background:${phaseCol};margin-right:5px"></span>${esc(pt.phase)}</td>`
               + `<td>${pt.manufacturer ? esc(pt.manufacturer) : "—"}</td><td>${pt.model ? esc(pt.model) : "—"}</td><td class="mono">${(pt.power_w || 0).toFixed(0)}</td>`;
             tr.onclick = () => openLightDetail(cab, pt);
             tb.append(tr);
@@ -1888,7 +1902,7 @@
       search.oninput = draw; cmFilter.onchange = draw;
       draw();
       c.append(panel);
-    } catch (e) { c.append(el("div", "empty", e.message)); }
+    } catch (e) { c.append(el("div", "empty", esc(e.message))); }
   }
 
   // ============================ Topología (con editor) ============================
@@ -1949,7 +1963,7 @@
       };
       search.oninput = draw;
       draw();
-    } catch (e) { c.append(el("div", "empty", e.message)); }
+    } catch (e) { c.append(el("div", "empty", esc(e.message))); }
   }
 
   function buildTopoCard(cab, tp, canEdit) {
@@ -2095,7 +2109,7 @@
       const tr = el("tr");
       tr.innerHTML = `<td class="mono">${ci.number}</td><td>${ci.name ? esc(ci.name) : "—"}</td>`
         + `<td><span style="display:inline-block;width:11px;height:11px;border-radius:50%;background:${safeColor(ci.color, "#38bdf8")};margin-right:6px"></span><span class="mono">${esc(ci.color)}</span></td>`
-        + `<td>${ci.phase}</td><td class="mono">${(ci.expected_power_w || 0).toFixed(0)} W</td><td class="mono">${list.length}</td>`;
+        + `<td>${esc(ci.phase)}</td><td class="mono">${(ci.expected_power_w || 0).toFixed(0)} W</td><td class="mono">${list.length}</td>`;
       const td = el("td");
       if (canEdit) {
         const e = el("button", "btn ghost sm", "✏"); e.onclick = () => openCircuitForm(cab, ci);
@@ -2125,8 +2139,8 @@
       const ci = circById[pt.circuit_id];
       const tr = el("tr");
       tr.innerHTML = `<td class="mono">${pt.number}</td><td>${pt.label ? esc(pt.label) : "—"}</td>`
-        + `<td>${ci ? circuitLabel(ci) : "<span class='muted'>?</span>"}</td>`
-        + `<td>${pt.phase}</td><td class="mono">${(pt.power_w || 0).toFixed(0)} W</td>`;
+        + `<td>${ci ? esc(circuitLabel(ci)) : "<span class='muted'>?</span>"}</td>`
+        + `<td>${esc(pt.phase)}</td><td class="mono">${(pt.power_w || 0).toFixed(0)} W</td>`;
       const td = el("td");
       if (canEdit) {
         const e = el("button", "btn ghost sm", "✏"); e.onclick = () => openLightForm(cab, pt);
@@ -2191,7 +2205,7 @@
         form.append(serial, imei, model, fw, add);
         body.append(form);
       }
-    } catch (e) { body.append(el("div", "empty", e.message)); }
+    } catch (e) { body.append(el("div", "empty", esc(e.message))); }
   }
 
   // --- Formularios de alta/edición ---------------------------------------
@@ -2237,7 +2251,7 @@
       const none = el("option", null, "— Global (sin ciudad) —"); none.value = ""; projSel.append(none);
       const curPid = editing ? (cab?.project_id ?? null) : (state.activeProject ?? null);
       (state.projects || []).forEach(p => {
-        const o = el("option", null, p.name); o.value = String(p.id);
+        const o = el("option", null, esc(p.name)); o.value = String(p.id);
         if (curPid === p.id) o.selected = true; projSel.append(o);
       });
       const pwrap = el("div"); pwrap.innerHTML = `<div class="muted" style="font-size:11px;margin-bottom:4px">Ciudad / proyecto</div>`;
@@ -2288,7 +2302,7 @@
   function openCircuitForm(cab, circ) {
     const editing = !!circ;
     const modal = el("div", "modal"); const card = el("div", "modal-card");
-    card.innerHTML = `<h3 style="margin:0 0 12px">${editing ? "Editar circuito" : "Nuevo circuito"} · ${cab.code}</h3>`;
+    card.innerHTML = `<h3 style="margin:0 0 12px">${editing ? "Editar circuito" : "Nuevo circuito"} · ${esc(cab.code)}</h3>`;
     const form = el("div"); form.style.display = "grid"; form.style.gap = "10px";
     const number = el("input"); number.type = "number"; number.placeholder = "Número de circuito"; number.value = circ?.number ?? (cab.circuits.length + 1);
     const name = el("input"); name.placeholder = "Nombre (opcional)"; name.value = circ?.name || "";
@@ -2347,8 +2361,8 @@
     if (pt.label && pt.label !== farolaName) { const lblNode = el("div", "muted"); lblNode.textContent = pt.label; card.append(lblNode); }
 
     card.style.maxWidth = "560px"; card.style.maxHeight = "85vh"; card.style.overflowY = "auto";
-    const cmColor = cab.color || "#f97316";
-    const circColor = circ ? circ.color : "#64748b";
+    const cmColor = safeColor(cab.color, "#f97316");
+    const circColor = safeColor(circ?.color);
     const sec = (txt) => { const h = el("div", "muted"); h.style.cssText = "font-size:11px; font-weight:600; letter-spacing:.5px; text-transform:uppercase; margin-top:14px; margin-bottom:6px; border-top:1px solid var(--border); padding-top:10px"; h.textContent = txt; card.append(h); };
     const grid = () => { const g = el("div"); g.style.display = "grid"; g.style.gridTemplateColumns = "1fr 1fr"; g.style.gap = "10px"; return g; };
     // cell(): el valor es TEXTO (se escapa vía textContent). Trata el 0 como
@@ -2469,7 +2483,7 @@
     let curCab = cab || allCabs[0];
     const modal = el("div", "modal"); const card = el("div", "modal-card");
     card.style.maxWidth = "640px"; card.style.maxHeight = "85vh"; card.style.overflowY = "auto";
-    card.innerHTML = `<h3 style="margin:0 0 4px">${editing ? "Editar luminaria" : "Nueva luminaria"}${curCab ? " · " + curCab.code : ""}</h3>`
+    card.innerHTML = `<h3 style="margin:0 0 4px">${editing ? "Editar luminaria" : "Nueva luminaria"}${curCab ? " · " + esc(curCab.code) : ""}</h3>`
       + `<div class="muted" style="font-size:12px; margin-bottom:14px">Ficha completa estilo RF Light GEO. Sólo el bloque eléctrico es imprescindible; el resto rellena lo que tengas (la dirección se detecta sola).</div>`;
 
     // mk crea un input; valor inicial = pt[k] ?? prefill[k] ?? v.
@@ -2493,7 +2507,7 @@
     // Rellena el selector de circuitos con los del CM actual.
     const fillCircuits = () => {
       circuit.innerHTML = "";
-      (curCab?.circuits || []).forEach(ci => { const o = el("option", null, circuitLabel(ci)); o.value = ci.id; if (pt?.circuit_id === ci.id) o.selected = true; circuit.append(o); });
+      (curCab?.circuits || []).forEach(ci => { const o = el("option", null, esc(circuitLabel(ci))); o.value = ci.id; if (pt?.circuit_id === ci.id) o.selected = true; circuit.append(o); });
       if (!(curCab?.circuits || []).length) { const o = el("option", null, "(sin circuitos — crea uno antes)"); o.value = ""; circuit.append(o); }
     };
     const elec = grid2();
@@ -2501,7 +2515,7 @@
     if (pickCabinet) {
       // Selector de CM: al cambiar, recargo sus circuitos.
       const cmSel = el("select");
-      allCabs.forEach(x => { const o = el("option", null, `CM${x.number} · ${x.name || x.code}`); o.value = x.code; if (curCab && x.code === curCab.code) o.selected = true; cmSel.append(o); });
+      allCabs.forEach(x => { const o = el("option", null, `CM${x.number} · ${esc(x.name || x.code)}`); o.value = x.code; if (curCab && x.code === curCab.code) o.selected = true; cmSel.append(o); });
       cmSel.onchange = () => { curCab = allCabs.find(x => x.code === cmSel.value); fillCircuits(); };
       cmNode = labeled("Centro de mando", cmSel);
     } else {
@@ -2749,9 +2763,9 @@
     if (!targets.length) { toast("No hay otro CM al que mover. Crea otro cuadro primero.", true); return; }
     const modal = el("div", "modal"); const card = el("div", "modal-card");
     card.innerHTML = `<h3 style="margin:0 0 6px">Mover circuito ${ci.number} a otro CM</h3>`
-      + `<div class="muted" style="font-size:12px; margin-bottom:12px">Se moverán también sus ${lightCount} luminaria(s). El CM origen (${cab.code}) las pierde.</div>`;
+      + `<div class="muted" style="font-size:12px; margin-bottom:12px">Se moverán también sus ${lightCount} luminaria(s). El CM origen (${esc(cab.code)}) las pierde.</div>`;
     const sel = el("select"); sel.style.width = "100%";
-    targets.forEach(t => { const o = el("option", null, `CM${t.number} · ${t.name || t.code} (${t.code})`); o.value = t.code; sel.append(o); });
+    targets.forEach(t => { const o = el("option", null, `CM${t.number} · ${esc(t.name || t.code)} (${esc(t.code)})`); o.value = t.code; sel.append(o); });
     card.append(sel);
     const actions = el("div", "perm-actions");
     const ok = el("button", "btn sm", "Mover");
@@ -2849,7 +2863,7 @@
         item.innerHTML = `
           <span class="role-dot ${dotCls}"></span>
           <div class="role-meta">
-            <div class="role-name">${r.label}</div>
+            <div class="role-name">${esc(r.label)}</div>
             <div class="role-sub muted">nivel ${r.level} · ${r.is_owner ? "protegido" : (r.is_builtin ? "por defecto" : "custom")}</div>
           </div>
           <span class="muted mono fs-11">${(r.permissions || []).length}</span>`;
@@ -2879,7 +2893,7 @@
       }
       wrap.append(detail);
       c.append(wrap);
-    } catch (e) { c.append(el("div", "empty", e.message)); }
+    } catch (e) { c.append(el("div", "empty", esc(e.message))); }
   }
 
   function renderRoleDetail(detail, role, perms, allRoles, canEdit) {
@@ -3129,7 +3143,7 @@
       });
       if (!projects.length) tb.append(el("tr", null, `<td colspan="7" class="muted" style="text-align:center;padding:12px">Sin proyectos. Crea el primero arriba.</td>`));
       t.append(tb); panel.append(t); body.append(panel);
-    } catch (e) { body.append(el("div", "empty", e.message)); }
+    } catch (e) { body.append(el("div", "empty", esc(e.message))); }
   }
 
   // Modal de topes de tarifa por proyecto. Owner edita; el resto sólo lee.
@@ -3232,7 +3246,7 @@
       users.forEach(u => list.append(buildUserRow(u, permLabel)));
       if (!users.length) list.append(el("div", "empty", "Sin usuarios."));
       body.append(list);
-    } catch (e) { body.append(el("div", "empty", e.message)); }
+    } catch (e) { body.append(el("div", "empty", esc(e.message))); }
   }
 
   function buildUserRow(u, permLabel) {
@@ -3247,7 +3261,7 @@
         <div class="user-name">${esc(cap(u.username))}</div>
         <div class="user-sub muted">id ${u.id} · ${u.activity_points} pts</div>
       </div>
-      <span class="badge rank">${rankLabel(u.rank)}</span>`;
+      <span class="badge rank">${esc(rankLabel(u.rank))}</span>`;
     head.onclick = () => { state.expandedUser = isOpen ? null : u.id; loadPermisos(); };
     row.append(head);
     if (isOpen) {
@@ -3257,7 +3271,7 @@
       fetchUserDetail(u.id).then(d => {
         detail.innerHTML = "";
         detail.append(buildUserDetail(d, permLabel));
-      }).catch(e => { detail.innerHTML = `<div class="empty">${e.message}</div>`; });
+      }).catch(e => { detail.innerHTML = `<div class="empty">${esc(e.message)}</div>`; });
     }
     return row;
   }
@@ -3275,7 +3289,7 @@
     left.innerHTML = `<div class="muted fs-11">Rango</div>`;
     const sel = el("select"); sel.style.minWidth = "160px";
     (state.ranksCatalog || []).forEach(r => {
-      const o = el("option", null, r.label); o.value = r.id; o.title = r.description || "";
+      const o = el("option", null, esc(r.label)); o.value = r.id; o.title = r.description || "";
       if (r.id === u.rank) o.selected = true; sel.append(o);
     });
     sel.onchange = async () => {
@@ -3284,7 +3298,7 @@
     };
     left.append(sel);
     const right = el("div");
-    right.innerHTML = `<div class="muted fs-11">Email · creado</div><div style="font-size:13px">${u.email || "—"} · <span class="mono muted">${fmtDate(u.created_at)}</span></div>`;
+    right.innerHTML = `<div class="muted fs-11">Email · creado</div><div style="font-size:13px">${esc(u.email || "—")} · <span class="mono muted">${fmtDate(u.created_at)}</span></div>`;
     top.append(left, right);
     wrap.append(top);
 
@@ -3624,7 +3638,7 @@
     const pin = el("input"); pin.type = "password"; pin.inputMode = "numeric"; pin.maxLength = 8; pin.placeholder = "PIN (4-8 dígitos, opcional)";
     const rk = el("select");
     const allowed = (state.ranksCatalog || []).filter(r => r.id !== "owner");
-    allowed.forEach(r => { const o = el("option", null, r.label); o.value = r.id; if (r.id === "visualizador") o.selected = true; rk.append(o); });
+    allowed.forEach(r => { const o = el("option", null, esc(r.label)); o.value = r.id; if (r.id === "visualizador") o.selected = true; rk.append(o); });
     const hint = el("div", "muted"); hint.style.fontSize = "12px";
     const updateHint = () => { const r = allowed.find(x => x.id === rk.value); hint.textContent = r ? (r.description || "") : ""; };
     rk.onchange = updateHint; updateHint();
@@ -3696,7 +3710,7 @@
         item.innerHTML = `
           <span class="role-dot ${dotCls}"></span>
           <div class="role-meta">
-            <div class="role-name">${r.label}</div>
+            <div class="role-name">${esc(r.label)}</div>
             <div class="role-sub muted">nivel ${r.level} · ${r.is_owner ? "protegido" : (r.is_builtin ? "por defecto" : "custom")}</div>
           </div>
           <span class="muted mono fs-11">${(r.permissions || []).length}</span>`;
@@ -3720,7 +3734,7 @@
       }
       wrap.append(detail);
       c.append(wrap);
-    } catch (e) { c.append(el("div", "empty", e.message)); }
+    } catch (e) { c.append(el("div", "empty", esc(e.message))); }
   }
 
   // Detalle del rango ULTRA-COMPACTO: permisos en grid 2 columnas, sin
@@ -3825,7 +3839,7 @@
       p.append(pager);
       if (!entries.length) p.append(el("div", "empty", "Sin registros."));
       c.append(p);
-    } catch (e) { c.append(el("div", "empty", e.message)); }
+    } catch (e) { c.append(el("div", "empty", esc(e.message))); }
   }
 
   // Paginador genérico para tablas largas (auditoría, seguridad…). Inyecta
@@ -3997,7 +4011,7 @@
           });
           dt.append(db); dev.append(dt);
         } else { dev.append(el("div", "empty", "Sin dispositivos registrados.")); }
-      } catch (e) { dev.append(el("div", "empty", e.message)); }
+      } catch (e) { dev.append(el("div", "empty", esc(e.message))); }
       cols.append(dev);
       c.append(cols);
 
@@ -4022,7 +4036,7 @@
       p.append(paginator(entries, renderPage));
       if (!entries.length) p.append(el("div", "empty", "Sin eventos de seguridad."));
       c.append(p);
-    } catch (e) { c.append(el("div", "empty", e.message)); }
+    } catch (e) { c.append(el("div", "empty", esc(e.message))); }
   }
 
   // ============================ Info / demo ============================
@@ -4040,9 +4054,9 @@
         if (!$("#li-pass").value) $("#li-pass").value = d.demo_password || "";
         if (!$("#li-pin").value && d.demo_pin) $("#li-pin").value = d.demo_pin;
         state.demoPattern = d.demo_pattern || null;
-        const pinTxt = d.demo_pin ? ` · PIN <span class="mono">${d.demo_pin}</span>` : "";
-        const patTxt = d.demo_pattern ? ` · patrón <span class="mono">${d.demo_pattern}</span>` : "";
-        $("#demo-hint").innerHTML = `Modo demo · <span class="mono">${d.demo_username} / ${d.demo_password}</span>${pinTxt}${patTxt}`;
+        const pinTxt = d.demo_pin ? ` · PIN <span class="mono">${esc(d.demo_pin)}</span>` : "";
+        const patTxt = d.demo_pattern ? ` · patrón <span class="mono">${esc(d.demo_pattern)}</span>` : "";
+        $("#demo-hint").innerHTML = `Modo demo · <span class="mono">${esc(d.demo_username)} / ${esc(d.demo_password)}</span>${pinTxt}${patTxt}`;
       }
     } catch (e) {}
   }
@@ -4058,7 +4072,7 @@
   function goLoginPattern(challenge) {
     state.loginChallenge = challenge;
     const host = $("#login-pattern-host"); host.innerHTML = "";
-    const pad = makePatternPad(async seq => {
+    const pad = makePatternPad(null, async seq => {
       if (seq.length < 4) return;
       try {
         const r = await loginStep2(state.loginChallenge, seq);

@@ -149,9 +149,21 @@ estén 🔵, cerramos **V1** y la revisión **V1.R1** pasa a ser lo activo.
 | **Saneador `safeColor()`** en colores del backend (pines, tablas, fichas) | 🧪 | Un color no-hex cae a un default seguro; defensa en profundidad sobre la CSP |
 | Limpieza: tabla legacy de Usuarios → redirige a **Permisos** | 🧪 | `#usuarios` lleva a la sección real; −80 líneas y un punto menos de XSS |
 | **Logo fénix rojo** (menú + login + favicon) + agrandado dentro del chip | 🧪 | `frontend/static/phoenix-icon.png` (PNG 256px, transparente). Respaldo a la llama si falta |
-| **🔒 Import/export sólo ingeniero+** (permiso `data:transfer`) | 🧪 | Operario, técnico y supervisor ya no ven los botones ⬇ CSV (cuadros, luminarias, auditoría) ni ⬆ Importar. Backend bloquea `/lightpoints/import` con 403. **Backfill aditivo** en el seeder: una instalación vieja recibe el permiso en `ingeniero` y `admin_proyecto` al reiniciar, sin pisar ediciones del admin. Tests: 1× gate (403/200) + 1× backfill |
+| **🔒 Import/export sólo ingeniero+** (permiso `data:transfer`) | 🧪 | Operario, técnico y supervisor ya no ven los botones ⬇ CSV (cuadros, luminarias, auditoría) ni ⬆ Importar. Backend bloquea `/lightpoints/import` con 403. Una instalación vieja recibe el permiso en `ingeniero` y `admin_proyecto` **una sola vez** (corregido el 23-dic: antes cada reinicio devolvía a esos rangos cualquier permiso que se les hubiera quitado). Tests: gate (403/200) + reparto |
 | **Backup / restaurar un CM completo en JSON** (conjunto) | 🧪 | Topología → abrir el CM → pestaña Cuadro: "⬇ Backup JSON" descarga cuadro + circuitos + luminarias en un archivo; "⬆ Restaurar JSON" hace **UPSERT** (nunca borra lo no listado). El JSON sirve también como **plantilla**: lo puedes restaurar en otro CM. `GET/POST /cabinets/{code}/backup|restore` gateados por `data:transfer`. Versión de esquema en el archivo + rechazo 422 si llega una futura. 3 tests (roundtrip, gate 403, esquema futuro) |
 | **Emergencia por CM + modal de confirmación con lista** | 🧪 | El botón "🚨 Emergencia" (y su contraparte "✓ Apagar emergencia") ya no abren un `confirm()` con solo el contador: ahora abren un modal con la **lista de cuadros afectados** y checkboxes para destildar los que no quieras forzar. Si están todos marcados, se manda como antes (todo el scope); con selección parcial, body `{cabinet_codes:[…]}`. Backend valida intersección con la tenencia (no se puede saltar el scope listando códigos de otra ciudad). Test del scope parcial nuevo |
+| **🔒 AUDITORÍA 23-dic · Saltarse patrón y 2FA** | 🧪 | El reto que se recibe tras la contraseña valía como sesión completa: con él se borraban el patrón y el 2FA. Ahora solo sirve para seguir el login |
+| **🔒 XSS: robo de sesión desde nombres, fases, emails…** | 🧪 | Reproducido en navegador en Luminarias, Topología y Permisos; ya no ejecuta en ninguna. CSP limitada a los ficheros exactos de Leaflet y QR + huella de integridad en Leaflet |
+| **🔒 Permisos: no puedes conceder lo que no tienes** ni tocar a un igual/superior | 🧪 | `/users/{id}/permissions`, `/promote` y la ficha no lo comprobaban |
+| **🔒 Auditoría por ciudad** | 🧪 | Un director veía el historial (y las IPs) de todas las ciudades. Ahora solo lo hecho sobre sus cuadros o por su gente |
+| **🔒 Luminaria solo en circuitos de su cuadro** | 🧪 | Se podía enganchar a un circuito de otra ciudad y falsear su potencia nominal |
+| **🔒 Asedio y baneo por IP** | 🧪 | Un director podía apagar el asedio desde la lista de baneos, y cualquiera esquivaba ambos falseando `X-Forwarded-For`. Con proxy en otra máquina: `PHOENIX_TRUSTED_PROXIES` |
+| **🔒 MQTT: un cuadro no suplanta a otro** ni tumba la escucha | 🧪 | Manda el topic, no el cuerpo. Un mensaje basura en `/status` dejaba a Phoenix sordo a todos los cuadros |
+| **Fix: 16 paneles abiertos colgaban la API** | 🧪 | Cada panel retenía una conexión de BD. Además se revalida al usuario cada 60 s |
+| **Fix: el patrón se enviaba a medias** (login y desbloqueo) | 🧪 | Cada punto a partir del 4º era un intento fallido: con el bloqueo activo, patrones largos bloqueaban la cuenta. Ahora se envía al soltar |
+| **🔒 Entradas**: tamaño máximo (10 MB), NaN/Infinito, coordenadas imposibles, backup validado entero, fórmulas en CSV | 🧪 | Una farola con potencia infinita dejaba `/topology` en error para toda la ciudad |
+| **🔒 Arranque en producción** | 🧪 | Además del secreto por defecto, rechaza secretos cortos y la cuenta demo con su contraseña pública |
+| **🔒 Librerías actualizadas** (FastAPI, Starlette, multipart, cryptography…) | 🧪 | De 46 avisos de `pip-audit` a 0. Probado en Python 3.11 y 3.13 |
 
 ### 📋 Pendiente — todo lo que queda (X)
 Lista única de lo que falta. Al cerrarse, un bloque sube a **✅ Hecho** (🧪)
@@ -169,6 +181,8 @@ y luego a **🔵** con tu visto bueno. Es la única lista que hay que mirar.
 | Bloque | Qué falta / por qué |
 |---|---|
 | Token JWT → cookie `HttpOnly` | hoy un XSS roba el token de `localStorage`. **⏸️ contigo delante**: toca el login y añade CSRF; no se hace a ciegas |
+| Quitar 2FA / PIN / patrón propios pidiendo la credencial actual | hoy basta con tener la sesión abierta: quien robe una sesión o pille el PC desbloqueado los borra. **⏸️ contigo delante**: cambia las ventanas de "Mi 2FA/PIN/patrón" |
+| Cambiar la contraseña debe cerrar las demás sesiones | hoy una sesión robada sigue viva hasta 8 h. **⏸️ contigo**, con el cambio a cookie |
 | Token del WebSocket fuera de la URL | acaba en logs → ticket efímero. **⏸️ contigo delante**: toca el login del WS, hay que probarlo en navegador |
 | Completar datos legales `LICENSE`/`EULA` | Angel Eduardo ✓ · Kumiho ✓; **faltan contacto, localidad de jurisdicción y forma jurídica** (S.L.…) — los pones tú |
 | Licencia: modo de enforcement (suave/intermedio/duro) | **decidido: suave por ahora**; al activar, preferible **intermedio** (periodo de gracia). Cambiarlo es trivial |

@@ -17,6 +17,29 @@ Formato de cada entrada:
 
 ---
 
+## 2026-12-23 · Auditoría de seguridad completa + reparaciones
+
+La auditoría del 17-jun se cortó por el límite de sesión (4 de 7 áreas sin
+revisar). Se ha repetido entera leyendo el código, y cada fallo se reprodujo
+antes de arreglarlo.
+
+- **Hecho**: lista completa en `VERSIONS.md` (filas del 23-dic). Pruebas de
+  regresión en `backend/tests/test_security_audit.py`.
+- **Error propio corregido**: el reparto de `data:transfer` del 17-jun devolvía
+  en cada reinicio los permisos que el admin hubiera quitado a un rango de serie.
+  Ahora se hace una sola vez (marca `role.backfill` en la auditoría).
+- **Decisiones**
+  - La auditoría no guarda ciudad: se deduce por cuadro y por usuario. Sin
+    proyectos creados no se filtra nada.
+  - `X-Forwarded-For` solo se cree si viene de `PHOENIX_TRUSTED_PROXIES`
+    (por defecto, el propio equipo).
+  - El backup se valida entero antes de tocar la BD: o entra todo o nada.
+- **Pendiente contigo**: pedir la credencial actual para quitar 2FA/PIN/patrón,
+  cerrar sesiones al cambiar contraseña, JWT→cookie, ticket del WebSocket,
+  Argon2id, cifrar `totp_secret`.
+
+---
+
 ## 2026-06-14 (noche) · Apagar emergencia + Búsqueda global + limpieza styles
 
 Sesión nocturna en modo "Faro solo" mientras el capitán descansa. Backlog 🤖

@@ -62,7 +62,7 @@ def _check_demo_owner(db: Session) -> None:
     if demo and demo.is_active and verify_password(settings.demo_admin_password, demo.password_hash):
         raise RuntimeError(
             f"El usuario de demostración '{demo.username}' conserva su contraseña pública. "
-            "Arranca en modo demo, cámbiala desde el panel y vuelve a apagar el modo demo."
+            "Arranca en modo demo, cámbiala (menú de usuario → Mi contraseña) y vuelve a apagar el modo demo."
         )
 
 

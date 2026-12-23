@@ -20,8 +20,8 @@ from sqlalchemy.orm import Session
 from app.core.database import get_db
 from app.core.mqtt_client import bus
 from app.core.security import TokenError, decode_session_token
-from app.models.user import User
 from app.services import ranks, tenancy
+from app.services.auth import user_for_token
 
 router = APIRouter(tags=["realtime"])
 
@@ -41,7 +41,7 @@ def _authorize(db: Session, token: str) -> set[str] | None:
     except TokenError:
         raise _Denied(4401)
     try:
-        user = db.query(User).filter(User.username == payload.get("sub")).first()
+        user = user_for_token(db, payload)
         if user is None or not user.is_active:
             raise _Denied(4401)
         if not ranks.has_permission(user, ranks.P_CABINET_READ):

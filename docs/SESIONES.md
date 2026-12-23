@@ -34,9 +34,13 @@ antes de arreglarlo.
   - `X-Forwarded-For` solo se cree si viene de `PHOENIX_TRUSTED_PROXIES`
     (por defecto, el propio equipo).
   - El backup se valida entero antes de tocar la BD: o entra todo o nada.
-- **Pendiente contigo**: pedir la credencial actual para quitar 2FA/PIN/patrón,
-  cerrar sesiones al cambiar contraseña, JWT→cookie, ticket del WebSocket,
-  Argon2id, cifrar `totp_secret`.
+- **Cambios de login (con el visto bueno del capitán)**: credencial actual para
+  quitar PIN/patrón/2FA y regenerar claves, cierre de las demás sesiones al
+  cambiar la contraseña (`User.token_version`, viaja en el token como `tv`) y
+  ventana "Mi contraseña", que no existía. Las sesiones abiertas antes de
+  actualizar siguen valiendo. Pruebas en `backend/tests/test_credentials.py`.
+- **Pendiente contigo**: JWT→cookie, ticket del WebSocket, Argon2id, cifrar
+  `totp_secret`.
 
 ---
 

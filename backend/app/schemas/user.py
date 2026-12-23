@@ -127,6 +127,19 @@ class PatternSet(BaseModel):
     current_pattern: str | None = Field(default=None, pattern=r"^[0-8]{4,9}$")
 
 
+class PinRemove(BaseModel):
+    current_pin: str = Field(..., pattern=r"^\d{4,8}$")
+
+
+class PatternRemove(BaseModel):
+    current_pattern: str = Field(..., pattern=r"^[0-8]{4,9}$")
+
+
+class TotpConfirm(BaseModel):
+    """Código de la app o clave de recuperación, para tocar un 2FA ya activo."""
+    code: str = Field(..., min_length=6, max_length=12)
+
+
 class Unlock(BaseModel):
     """Unlock the locked session with whichever credential the user set."""
     pin: str | None = Field(default=None, pattern=r"^\d{4,8}$")

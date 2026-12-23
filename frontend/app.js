@@ -90,8 +90,15 @@
     opts.headers = Object.assign({ "Content-Type": "application/json" }, opts.headers || {});
     if (state.token) opts.headers["Authorization"] = "Bearer " + state.token;
     opts.credentials = "include";  // device cookie travels with every call
+    const used = state.token;
     const r = await fetch(API + path, opts);
-    if (r.status === 401) { logout(); throw new Error("Sesión expirada"); }
+    if (r.status === 401) {
+      // Al cambiar la contraseña el token viejo muere: una petición que iba en
+      // vuelo se repite con el nuevo en vez de cerrar la sesión.
+      if (!opts.rotating && state.tokenRotation) await state.tokenRotation.catch(() => {});
+      if (state.token && state.token !== used) return api(path, opts);
+      logout(); throw new Error("Sesión expirada");
+    }
     const data = await r.json().catch(() => ({}));
     if (!r.ok) throw new Error(errorText(data) || ("HTTP " + r.status));
     return data;
@@ -239,8 +246,42 @@
     return wrap;
   }
 
-  // Anti-keylogger: para rotar PIN/patrón hay que demostrar que conoces el
-  // actual. Si no hay credencial previa, el "actual" se omite.
+  function showSetPassword() {
+    const modal = el("div", "modal"); const card = el("div", "modal-card");
+    card.innerHTML = `<h3>Cambiar mi contraseña</h3><p class="desc">Al guardar se cierran tus sesiones en los demás equipos. Esta sigue abierta.</p>`;
+    const err = el("div", "err"); err.style.textAlign = "center"; err.style.minHeight = "16px";
+    const form = el("div"); form.style.display = "grid"; form.style.gap = "8px";
+    const field = (placeholder, autocomplete) => { const i = el("input"); i.type = "password"; i.placeholder = placeholder; i.autocomplete = autocomplete; form.append(i); return i; };
+    const cur = field("Contraseña actual", "current-password");
+    const next = field("Contraseña nueva (mínimo 6)", "new-password");
+    const again = field("Repite la nueva", "new-password");
+    card.append(form, err);
+    const save = el("button", "btn", "Guardar");
+    save.onclick = async () => {
+      if (!cur.value) { err.textContent = "Escribe tu contraseña actual."; return; }
+      if (next.value.length < 6) { err.textContent = "La nueva debe tener al menos 6 caracteres."; return; }
+      if (next.value !== again.value) { err.textContent = "Las dos contraseñas nuevas no coinciden."; return; }
+      save.disabled = true;
+      state.tokenRotation = (async () => {
+        const r = await api("/auth/password", { method: "POST", rotating: true, body: JSON.stringify({ current_password: cur.value, password: next.value }) });
+        state.token = r.access_token; localStorage.setItem("ph_token", state.token);
+      })();
+      try {
+        await state.tokenRotation;
+        if (window._ws) window._ws.close();  // reconecta solo, ya con el token nuevo
+        modal.remove(); toast("Contraseña cambiada. Se han cerrado las demás sesiones.");
+      } catch (e) { err.textContent = e.message; save.disabled = false; }
+      finally { state.tokenRotation = null; }
+    };
+    form.onkeydown = (e) => { if (e.key === "Enter") save.click(); };
+    const cancel = el("button", "btn ghost", "Cancelar"); cancel.onclick = () => modal.remove();
+    const actions = el("div", "actions"); actions.append(save, cancel);
+    card.append(actions); modal.append(card); document.body.append(modal);
+    setTimeout(() => cur.focus(), 50);
+  }
+
+  // Anti-keylogger: para cambiar o quitar PIN/patrón/2FA hay que demostrar que
+  // conoces el actual. Si no hay credencial previa, el "actual" se omite.
   function showSetPin() {
     const hasPin = !!state.me?.has_pin;
     const modal = el("div", "modal"); const card = el("div", "modal-card");
@@ -267,7 +308,12 @@
     };
     const cancel = el("button", "btn ghost", "Cancelar"); cancel.onclick = () => modal.remove();
     const del = hasPin ? el("button", "btn ghost", "Borrar PIN") : null;
-    if (del) del.onclick = async () => { try { await api("/auth/pin", { method: "DELETE" }); toast("PIN borrado"); modal.remove(); await refreshMe(); } catch (e) { err.textContent = e.message; } };
+    if (del) del.onclick = async () => {
+      const current_pin = curIn.value.trim();
+      if (!/^\d{4,8}$/.test(current_pin)) { err.textContent = "Escribe tu PIN actual para borrarlo."; curIn.focus(); return; }
+      try { await api("/auth/pin/remove", { method: "POST", body: JSON.stringify({ current_pin }) }); toast("PIN borrado"); modal.remove(); await refreshMe(); }
+      catch (e) { err.textContent = e.message; }
+    };
     actions.append(save, ...(del ? [del] : []), cancel);
     card.append(actions); modal.append(card); document.body.append(modal);
     setTimeout(() => (curIn || newIn).focus(), 50);
@@ -302,11 +348,15 @@
         if (hasPat) payload.current_pattern = current;
         await api("/auth/pattern", { method: "POST", body: JSON.stringify(payload) });
         toast("Patrón guardado"); modal.remove(); await refreshMe();
-      } catch (e) { err.textContent = e.message; if (hasPat) { phase = "current"; pad.reset(); current = ""; updateStage(); setMainLabel(); } }
+      } catch (e) { if (hasPat) { phase = "current"; pad.reset(); updateStage(); setMainLabel(); } err.textContent = e.message; }
     };
     const rep = el("button", "btn ghost", "Repetir"); rep.onclick = () => { pad.reset(); if (phase === "current") current = ""; else next = ""; };
     const del = hasPat ? el("button", "btn ghost", "Borrar patrón") : null;
-    if (del) del.onclick = async () => { try { await api("/auth/pattern", { method: "DELETE" }); toast("Patrón borrado"); modal.remove(); await refreshMe(); } catch (e) { err.textContent = e.message; } };
+    if (del) del.onclick = async () => {
+      if (current.length < 4) { err.textContent = "Dibuja tu patrón actual para borrarlo."; return; }
+      try { await api("/auth/pattern/remove", { method: "POST", body: JSON.stringify({ current_pattern: current }) }); toast("Patrón borrado"); modal.remove(); await refreshMe(); }
+      catch (e) { phase = "current"; pad.reset(); updateStage(); setMainLabel(); err.textContent = e.message; }
+    };
     const cancel = el("button", "btn ghost", "Cancelar"); cancel.onclick = () => modal.remove();
     actions.append(main, rep, ...(del ? [del] : []), cancel);
     card.append(actions); modal.append(card); document.body.append(modal);
@@ -370,18 +420,28 @@
       const left = state.me?.totp_recovery_remaining ?? 0;
       card.innerHTML = `<h3>2FA activado ✅</h3><p class="desc">Tu cuenta pide un código de la app al iniciar sesión.</p>
         <div class="muted fs-13">🔑 Claves de recuperación sin usar: <strong>${left}</strong></div>`;
-      const regenBox = el("div"); card.append(regenBox);
+      const codeIn = el("input"); codeIn.placeholder = "Código 2FA o clave de recuperación"; codeIn.maxLength = 12; codeIn.autocomplete = "one-time-code"; codeIn.style.marginTop = "12px";
+      attachTotpSpace(codeIn);
+      const hint = el("div", "muted fs-12", "Para regenerar las claves o desactivar el 2FA, escribe un código."); hint.style.marginTop = "6px";
+      const readCode = () => {
+        const code = codeIn.value.replace(/\s/g, "");
+        if (code.length < 6) { err.textContent = "Escribe un código 2FA o una clave de recuperación."; codeIn.focus(); return null; }
+        err.textContent = ""; return code;
+      };
+      const regenBox = el("div"); card.append(codeIn, hint, regenBox);
       const actions = el("div", "actions");
       const regen = el("button", "btn ghost", "Regenerar claves");
       regen.onclick = async () => {
+        const code = readCode(); if (!code) return;
         if (!confirm("Esto invalida tus claves actuales y genera unas nuevas. ¿Continuar?")) return;
-        try { const r = await api("/auth/totp/recovery", { method: "POST" }); regenBox.innerHTML = ""; regenBox.append(recoveryBox(r.recovery_codes)); toast("Nuevas claves generadas"); await refreshMe(); }
+        try { const r = await api("/auth/totp/recovery", { method: "POST", body: JSON.stringify({ code }) }); codeIn.value = ""; regenBox.innerHTML = ""; regenBox.append(recoveryBox(r.recovery_codes)); toast("Nuevas claves generadas"); await refreshMe(); }
         catch (e) { err.textContent = e.message; }
       };
       const del = el("button", "btn ghost", "Desactivar 2FA"); del.style.color = "#ef4444";
       del.onclick = async () => {
+        const code = readCode(); if (!code) return;
         if (!confirm("¿Desactivar el 2FA? Tu cuenta dejará de pedir el código.")) return;
-        try { await api("/auth/totp", { method: "DELETE" }); toast("2FA desactivado"); modal.remove(); await refreshMe(); }
+        try { await api("/auth/totp/disable", { method: "POST", body: JSON.stringify({ code }) }); toast("2FA desactivado"); modal.remove(); await refreshMe(); }
         catch (e) { err.textContent = e.message; }
       };
       const cancel = el("button", "btn ghost", "Cerrar"); cancel.onclick = () => modal.remove();
@@ -732,6 +792,7 @@
     "auth.lockout": ["bad", "Cuenta bloqueada"],
     "auth.unlock": ["ok", "Desbloqueo"],
     "auth.unlock_failed": ["bad", "Desbloqueo fallido"],
+    "auth.reauth_failed": ["bad", "Credencial actual incorrecta"],
     "emergency.all_on": ["warn", "Modo emergencia"],
     "security.ip_banned": ["bad", "IP baneada"],
     "security.siege_on": ["bad", "Modo siege ON"],
@@ -766,6 +827,7 @@
     "auth.login_failed": "Login fallido", "auth.login_step1": "Login paso 1 OK",
     "auth.password_set": "Contraseña cambiada", "auth.unlock": "Desbloqueo",
     "auth.unlock_failed": "Desbloqueo fallido", "auth.lockout": "Cuenta bloqueada",
+    "auth.reauth_failed": "Credencial actual incorrecta",
     "auth.pin_set": "PIN definido", "auth.pin_clear": "PIN borrado",
     "auth.pattern_set": "Patrón definido", "auth.pattern_clear": "Patrón borrado",
     "auth.totp_setup": "2FA: configuración iniciada", "auth.totp_enabled": "2FA activado",
@@ -3881,7 +3943,7 @@
   const SEC_BADGE = {
     "auth.login": "ok", "auth.unlock": "ok", "auth.pin_set": "ok", "auth.pattern_set": "ok",
     "auth.pin_clear": "warn", "auth.pattern_clear": "warn", "auth.bootstrap": "ok",
-    "auth.login_failed": "bad", "auth.unlock_failed": "bad", "auth.lockout": "bad",
+    "auth.login_failed": "bad", "auth.unlock_failed": "bad", "auth.lockout": "bad", "auth.reauth_failed": "bad",
     "auth.login_step1": "ok", "auth.password_set": "ok",
     "emergency.all_on": "warn",
     "security.ip_banned": "bad", "security.ip_unbanned": "warn",
@@ -3892,7 +3954,7 @@
   const SEC_LABEL = {
     "auth.login": "Inicio de sesión", "auth.login_failed": "Login fallido",
     "auth.login_step1": "Login paso 1 OK", "auth.password_set": "Contraseña cambiada",
-    "auth.unlock": "Desbloqueo", "auth.unlock_failed": "Desbloqueo fallido",
+    "auth.unlock": "Desbloqueo", "auth.unlock_failed": "Desbloqueo fallido", "auth.reauth_failed": "Credencial actual incorrecta",
     "auth.lockout": "Cuenta bloqueada", "auth.bootstrap": "Cuenta raíz creada",
     "auth.pin_set": "PIN definido", "auth.pin_clear": "PIN borrado",
     "auth.pattern_set": "Patrón definido", "auth.pattern_clear": "Patrón borrado",
@@ -4027,7 +4089,7 @@
           const tr = el("tr");
           const when = fmtDateTime(e.timestamp);
           const cls = SEC_BADGE[e.action] || "";
-          const label = SEC_LABEL[e.action] || e.action;
+          const label = SEC_LABEL[e.action] || actionLabel(e.action);
           const det = e.detail ? Object.entries(e.detail).map(([k, v]) => `${k}=${typeof v === "object" ? JSON.stringify(v) : v}`).join(" · ") : "";
           tr.innerHTML = `<td class="muted mono fs-12">${when}</td><td>${esc(e.username)}</td><td><span class="badge ${esc(cls)}">${esc(label)}</span></td><td class="muted fs-12">${esc(det)}</td>`;
           tb.append(tr);
@@ -4119,6 +4181,7 @@
   $("#btn-lock").onclick = showLockScreen;
   $("#btn-emergency").onclick = emergencyAllOn;
   $("#btn-emergency-clear").onclick = emergencyClear;
+  $("#btn-password").onclick = showSetPassword;
   $("#btn-pin").onclick = showSetPin;
   $("#btn-pattern").onclick = showSetPattern;
   $("#btn-totp").onclick = showSetTotp;

@@ -70,8 +70,8 @@ def test_login_challenge_token_is_not_a_session(client):
     challenge = step1["challenge_token"]
 
     assert client.get("/api/v1/auth/me", headers=_auth(challenge)).status_code == 401
-    assert client.delete("/api/v1/auth/totp", headers=_auth(challenge)).status_code == 401
-    assert client.delete("/api/v1/auth/pattern", headers=_auth(challenge)).status_code == 401
+    assert client.post("/api/v1/auth/pattern/remove", json={"current_pattern": "01258"},
+                       headers=_auth(challenge)).status_code == 401
     # El flujo legítimo sigue avanzando con ese mismo reto.
     step2 = client.post("/api/v1/auth/login/pattern",
                         json={"challenge_token": challenge, "pattern": "01258"})

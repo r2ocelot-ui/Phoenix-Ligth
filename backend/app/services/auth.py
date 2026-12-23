@@ -12,12 +12,32 @@ from fastapi.security import OAuth2PasswordBearer
 from sqlalchemy.orm import Session
 
 from app.core.database import get_db
-from app.core.security import TokenError, decode_session_token
+from app.core.security import TokenError, create_access_token, decode_session_token
 from app.models.user import User
 from app.schemas.user import UserDetail
 from app.services import ranks
 
 oauth2_scheme = OAuth2PasswordBearer(tokenUrl="api/v1/auth/login")
+
+
+def issue_session(user: User) -> str:
+    return create_access_token(user.username, version=user.token_version or 0)
+
+
+def close_sessions(user: User) -> None:
+    """Invalida todos los tokens emitidos hasta ahora para el usuario. No hace
+    commit: va en la misma transacción que el cambio de contraseña."""
+    user.token_version = (user.token_version or 0) + 1
+
+
+def user_for_token(db: Session, payload: dict) -> User | None:
+    """Usuario de un token ya verificado, o ``None`` si no existe o el token es
+    de una generación cerrada. Los emitidos antes de existir ``tv`` cuentan como
+    generación 0, así actualizar Phoenix no echa a nadie."""
+    user = db.query(User).filter(User.username == payload.get("sub")).first()
+    if user is None or payload.get("tv", 0) != (user.token_version or 0):
+        return None
+    return user
 
 
 def get_current_user(
@@ -32,7 +52,7 @@ def get_current_user(
         payload = decode_session_token(token)
     except TokenError:
         raise cred_exc
-    user = db.query(User).filter(User.username == payload.get("sub")).first()
+    user = user_for_token(db, payload)
     if user is None:
         raise cred_exc
     if not user.is_active:

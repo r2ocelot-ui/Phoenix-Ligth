@@ -8,7 +8,6 @@ from app.core.config import settings
 from app.core.database import get_db
 from app.core.security import (
     TokenError,
-    create_access_token,
     create_step_token,
     decode_access_token,
     hash_password,
@@ -20,9 +19,12 @@ from app.schemas.user import (
     LoginStep2,
     LoginStep3,
     PasswordSet,
+    PatternRemove,
     PatternSet,
+    PinRemove,
     PinSet,
     Token,
+    TotpConfirm,
     TotpSetupResult,
     TotpVerify,
     Unlock,
@@ -31,7 +33,9 @@ from app.schemas.user import (
     UserRead,
 )
 from app.services import audit_log, auth_guard, device_guard, ip_guard, ranks, totp
-from app.services.auth import get_current_user, user_detail
+from app.services.auth import (
+    close_sessions, get_current_user, issue_session, user_detail, user_for_token,
+)
 
 router = APIRouter(prefix="/auth", tags=["auth"])
 
@@ -83,7 +87,7 @@ def _issue_login_token(db, user, response, phoenix_device, ua, ip, step):
     auth_guard.register_success(db, user, action="auth.login", detail=detail)
     return LoginStep1Result(
         step=int(step) if str(step).isdigit() else 9,
-        rank=user.rank, access_token=create_access_token(user.username),
+        rank=user.rank, access_token=issue_session(user),
     )
 
 
@@ -150,6 +154,7 @@ def login(
         return LoginStep1Result(
             step=1, rank=user.rank, next_step="pattern",
             challenge_token=create_step_token(user.username, step=1,
+                                              version=user.token_version or 0,
                                               expires_seconds=_STEP1_TTL_SECONDS),
             expires_in=_STEP1_TTL_SECONDS,
         )
@@ -158,6 +163,7 @@ def login(
         return LoginStep1Result(
             step=1, rank=user.rank, next_step="totp",
             challenge_token=create_step_token(user.username, step=2,
+                                              version=user.token_version or 0,
                                               expires_seconds=_STEP1_TTL_SECONDS),
             expires_in=_STEP1_TTL_SECONDS,
         )
@@ -182,7 +188,7 @@ def login_step2(
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Reto caducado, vuelve a empezar")
     if payload.get("step") != 1:
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Token de reto inválido")
-    user = db.query(User).filter(User.username == payload.get("sub")).first()
+    user = user_for_token(db, payload)
     if user is None or not user.is_active:
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Usuario no válido")
     if auth_guard.is_locked(user):
@@ -201,6 +207,7 @@ def login_step2(
         return LoginStep1Result(
             step=2, rank=user.rank, next_step="totp",
             challenge_token=create_step_token(user.username, step=2,
+                                              version=user.token_version or 0,
                                               expires_seconds=_STEP1_TTL_SECONDS),
             expires_in=_STEP1_TTL_SECONDS,
         )
@@ -225,7 +232,7 @@ def login_step3(
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Reto caducado, vuelve a empezar")
     if payload.get("step") != 2:
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Token de reto inválido")
-    user = db.query(User).filter(User.username == payload.get("sub")).first()
+    user = user_for_token(db, payload)
     if user is None or not user.is_active:
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Usuario no válido")
     if auth_guard.is_locked(user):
@@ -261,14 +268,44 @@ def me(user: User = Depends(get_current_user)) -> UserDetail:
     return user_detail(user)
 
 
-def _require_current(stored: str | None, current: str | None, label: str) -> None:
-    """Anti-keylogger guard: rotating a credential requires presenting the
-    current one. Skipped only when the credential is being set for the first
-    time (``stored is None``)."""
+def _reject_if_locked(user: User) -> None:
+    if auth_guard.is_locked(user):
+        raise HTTPException(
+            status.HTTP_429_TOO_MANY_REQUESTS,
+            f"Demasiados intentos fallidos. Vuelve a probar en "
+            f"{auth_guard.lock_remaining_minutes(user)} min.",
+        )
+
+
+def _reauth_failed(db: Session, user: User, target: str, message: str) -> HTTPException:
+    """Cuenta el fallo como un intento de login: sin eso, una sesión robada
+    podría adivinar el PIN a base de probar. 403 y no 401, porque la sesión es
+    válida (con 401 el panel la cerraría por un simple error al teclear)."""
+    auth_guard.register_failure(db, user, action="auth.reauth_failed", target=target)
+    return HTTPException(status.HTTP_403_FORBIDDEN, message)
+
+
+def _require_current(
+    db: Session, user: User, stored: str | None, current: str | None,
+    target: str, message: str,
+) -> None:
+    """Cambiar o quitar una credencial exige presentar la actual. Solo se omite
+    cuando aún no hay ninguna (``stored is None``)."""
     if stored is None:
         return
+    _reject_if_locked(user)
     if not current or not verify_password(current, stored):
-        raise HTTPException(status.HTTP_401_UNAUTHORIZED, f"{label} actual incorrecta")
+        raise _reauth_failed(db, user, target, message)
+
+
+def _require_second_factor(db: Session, user: User, code: str) -> None:
+    """Igual, para el 2FA: código de la app o una clave de recuperación."""
+    if not user.totp_enabled:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "No tienes el 2FA activado")
+    _reject_if_locked(user)
+    if not (totp.verify(user.totp_secret, code)
+            or totp.verify_recovery(list(user.totp_recovery or []), code)):
+        raise _reauth_failed(db, user, "totp", "Código 2FA o clave de recuperación incorrectos")
 
 
 @router.post("/password")
@@ -277,11 +314,15 @@ def set_password(
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
 ) -> dict:
-    _require_current(user.password_hash, body.current_password, "Contraseña")
+    """Cambia la contraseña propia y cierra todas las sesiones abiertas. Devuelve
+    un token nuevo para que siga solo la que hizo el cambio."""
+    _require_current(db, user, user.password_hash, body.current_password,
+                     "password", "Contraseña actual incorrecta")
     user.password_hash = hash_password(body.password)
+    close_sessions(user)
     db.commit()
     audit_log.record(db, username=user.username, action="auth.password_set")
-    return {"ok": True}
+    return {"ok": True, "access_token": issue_session(user)}
 
 
 @router.post("/totp/setup", response_model=TotpSetupResult)
@@ -319,19 +360,22 @@ def totp_verify(
     if not user.totp_secret:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "Primero genera el 2FA en /totp/setup")
     if not totp.verify(user.totp_secret, body.code):
-        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Código incorrecto. Revisa la hora del dispositivo.")
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Código incorrecto. Revisa la hora del dispositivo.")
     user.totp_enabled = True
     db.commit()
     audit_log.record(db, username=user.username, action="auth.totp_enabled")
     return {"ok": True}
 
 
-@router.delete("/totp")
+@router.post("/totp/disable")
 def totp_disable(
+    body: TotpConfirm,
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
 ) -> dict:
-    """Desactiva el 2FA y borra el secreto + las claves de recuperación."""
+    """Desactiva el 2FA propio y borra el secreto + las claves de recuperación.
+    Pide un código: tener la sesión abierta no basta."""
+    _require_second_factor(db, user, body.code)
     user.totp_enabled = False
     user.totp_secret = None
     user.totp_recovery = []
@@ -342,13 +386,14 @@ def totp_disable(
 
 @router.post("/totp/recovery")
 def totp_regenerate_recovery(
+    body: TotpConfirm,
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
 ) -> dict:
     """Regenera las claves de recuperación (invalida las anteriores) y las
-    devuelve en claro una sola vez. Requiere tener el 2FA activado."""
-    if not user.totp_enabled:
-        raise HTTPException(status.HTTP_400_BAD_REQUEST, "Activa antes el 2FA")
+    devuelve en claro una sola vez. Pide un código: cada clave vale por un
+    segundo factor, así que sin él esto sería una forma de saltárselo."""
+    _require_second_factor(db, user, body.code)
     codes = totp.generate_recovery_codes()
     user.totp_recovery = [totp.hash_code(c) for c in codes]
     db.commit()
@@ -363,18 +408,20 @@ def set_pin(
     user: User = Depends(get_current_user),
 ) -> dict:
     """El propio usuario configura su PIN. Si ya hay uno, pide el actual."""
-    _require_current(user.pin_hash, body.current_pin, "PIN")
+    _require_current(db, user, user.pin_hash, body.current_pin, "pin", "PIN actual incorrecto")
     user.pin_hash = hash_password(body.pin)
     db.commit()
     audit_log.record(db, username=user.username, action="auth.pin_set")
     return {"ok": True}
 
 
-@router.delete("/pin")
+@router.post("/pin/remove")
 def clear_pin(
+    body: PinRemove,
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
 ) -> dict:
+    _require_current(db, user, user.pin_hash, body.current_pin, "pin", "PIN actual incorrecto")
     user.pin_hash = None
     db.commit()
     audit_log.record(db, username=user.username, action="auth.pin_clear")
@@ -388,18 +435,22 @@ def set_pattern(
     user: User = Depends(get_current_user),
 ) -> dict:
     """El propio usuario configura su patrón. Si ya hay uno, pide el actual."""
-    _require_current(user.pattern_hash, body.current_pattern, "Patrón")
+    _require_current(db, user, user.pattern_hash, body.current_pattern,
+                     "pattern", "Patrón actual incorrecto")
     user.pattern_hash = hash_password(body.pattern)
     db.commit()
     audit_log.record(db, username=user.username, action="auth.pattern_set")
     return {"ok": True}
 
 
-@router.delete("/pattern")
+@router.post("/pattern/remove")
 def clear_pattern(
+    body: PatternRemove,
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
 ) -> dict:
+    _require_current(db, user, user.pattern_hash, body.current_pattern,
+                     "pattern", "Patrón actual incorrecto")
     user.pattern_hash = None
     db.commit()
     audit_log.record(db, username=user.username, action="auth.pattern_clear")
@@ -432,7 +483,7 @@ def unlock(
         auth_guard.register_failure(db, user, action="auth.unlock_failed")
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Credencial incorrecta")
     auth_guard.register_success(db, user, action="auth.unlock", detail={"method": method})
-    return Token(access_token=create_access_token(user.username), rank=user.rank)
+    return Token(access_token=issue_session(user), rank=user.rank)
 
 
 @router.get("/info")

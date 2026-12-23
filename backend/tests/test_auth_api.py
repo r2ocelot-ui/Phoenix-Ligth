@@ -325,7 +325,7 @@ def test_credential_change_requires_current(client):
 
     # Trying to rotate the PIN without the current one is refused.
     refused = client.post("/api/v1/auth/pin", json={"pin": "5678"}, headers=_auth(boss))
-    assert refused.status_code == 401
+    assert refused.status_code == 403
     # With the current PIN it goes through.
     ok = client.post("/api/v1/auth/pin",
                      json={"pin": "5678", "current_pin": "1234"}, headers=_auth(boss))
@@ -343,7 +343,7 @@ def test_totp_setup_verify_and_login_enforcement(client):
     assert s.json()["otpauth_uri"].startswith("otpauth://")
     # A wrong code is rejected.
     bad = client.post("/api/v1/auth/totp/verify", json={"code": "000000"}, headers=_auth(boss))
-    assert bad.status_code == 401
+    assert bad.status_code == 403
     # The right code enables it.
     import time
     code = totp_svc._hotp(totp_svc._key(secret), int(time.time() // 30))
@@ -363,7 +363,9 @@ def test_totp_setup_verify_and_login_enforcement(client):
     ok_login = client.post("/api/v1/auth/login/totp", json={"challenge_token": ch, "totp": code2})
     assert ok_login.status_code == 200 and ok_login.json()["access_token"]
     # Disable clears it.
-    assert client.delete("/api/v1/auth/totp", headers=_auth(boss)).status_code == 200
+    code3 = totp_svc._hotp(totp_svc._key(secret), int(time.time() // 30))
+    assert client.post("/api/v1/auth/totp/disable", json={"code": code3},
+                       headers=_auth(boss)).status_code == 200
     assert client.get("/api/v1/auth/me", headers=_auth(boss)).json()["has_totp"] is False
 
 

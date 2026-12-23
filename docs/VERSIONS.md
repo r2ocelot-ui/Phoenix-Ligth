@@ -164,6 +164,10 @@ estén 🔵, cerramos **V1** y la revisión **V1.R1** pasa a ser lo activo.
 | **🔒 Entradas**: tamaño máximo (10 MB), NaN/Infinito, coordenadas imposibles, backup validado entero, fórmulas en CSV | 🧪 | Una farola con potencia infinita dejaba `/topology` en error para toda la ciudad |
 | **🔒 Arranque en producción** | 🧪 | Además del secreto por defecto, rechaza secretos cortos y la cuenta demo con su contraseña pública |
 | **🔒 Librerías actualizadas** (FastAPI, Starlette, multipart, cryptography…) | 🧪 | De 46 avisos de `pip-audit` a 0. Probado en Python 3.11 y 3.13 |
+| **🔒 Quitar PIN, patrón o 2FA pide la credencial actual** | 🧪 | Menú de usuario → Mi PIN / Mi patrón / Mi 2FA. También regenerar las claves de recuperación. Los fallos cuentan para el bloqueo de cuenta |
+| **🔒 Cambiar la contraseña cierra las demás sesiones** | 🧪 | Con dos equipos dentro, cámbiala en uno: el otro sale en su siguiente acción (como mucho 1 min si está quieto). Igual cuando un admin resetea la de otro |
+| **Mi contraseña** (ventana nueva en el menú de usuario) | 🧪 | El servidor ya lo permitía, pero el panel no tenía botón |
+| Fix: equivocarse en el PIN/patrón actual cerraba la sesión | 🧪 | Ahora solo avisa del error |
 
 ### 📋 Pendiente — todo lo que queda (X)
 Lista única de lo que falta. Al cerrarse, un bloque sube a **✅ Hecho** (🧪)
@@ -181,8 +185,6 @@ y luego a **🔵** con tu visto bueno. Es la única lista que hay que mirar.
 | Bloque | Qué falta / por qué |
 |---|---|
 | Token JWT → cookie `HttpOnly` | hoy un XSS roba el token de `localStorage`. **⏸️ contigo delante**: toca el login y añade CSRF; no se hace a ciegas |
-| Quitar 2FA / PIN / patrón propios pidiendo la credencial actual | hoy basta con tener la sesión abierta: quien robe una sesión o pille el PC desbloqueado los borra. **⏸️ contigo delante**: cambia las ventanas de "Mi 2FA/PIN/patrón" |
-| Cambiar la contraseña debe cerrar las demás sesiones | hoy una sesión robada sigue viva hasta 8 h. **⏸️ contigo**, con el cambio a cookie |
 | Token del WebSocket fuera de la URL | acaba en logs → ticket efímero. **⏸️ contigo delante**: toca el login del WS, hay que probarlo en navegador |
 | Completar datos legales `LICENSE`/`EULA` | Angel Eduardo ✓ · Kumiho ✓; **faltan contacto, localidad de jurisdicción y forma jurídica** (S.L.…) — los pones tú |
 | Licencia: modo de enforcement (suave/intermedio/duro) | **decidido: suave por ahora**; al activar, preferible **intermedio** (periodo de gracia). Cambiarlo es trivial |

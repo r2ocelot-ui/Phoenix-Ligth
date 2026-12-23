@@ -18,7 +18,7 @@ from app.schemas.user import (
     UserRead,
 )
 from app.services import audit_log, ranks, tenancy, totp
-from app.services.auth import require_permission, user_detail
+from app.services.auth import close_sessions, require_permission, user_detail
 
 router = APIRouter(prefix="/users", tags=["users"])
 
@@ -119,6 +119,7 @@ def set_password(
     user = _get(db, user_id, actor)
     _ensure_manageable(actor, user)
     user.password_hash = hash_password(body.password)
+    close_sessions(user)
     db.commit()
     audit_log.record(db, username=actor.username, action="user.password_reset", target=user.username)
     return {"ok": True}

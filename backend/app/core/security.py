@@ -45,17 +45,21 @@ class TokenError(Exception):
     pass
 
 
-def create_access_token(subject: str, expires_minutes: int | None = None) -> str:
+def create_access_token(
+    subject: str, expires_minutes: int | None = None, *, version: int = 0,
+) -> str:
     exp = int(time.time()) + (expires_minutes or settings.access_token_expire_minutes) * 60
-    return _sign({"sub": subject, "exp": exp})
+    return _sign({"sub": subject, "exp": exp, "tv": version})
 
 
-def create_step_token(subject: str, *, step: int, expires_seconds: int = 90) -> str:
+def create_step_token(
+    subject: str, *, step: int, expires_seconds: int = 90, version: int = 0,
+) -> str:
     """Short-lived token that only validates one step of a multi-step login.
     Carries ``step`` so the next endpoint can refuse anything but its own stage.
     Default 90 s — enough to draw a pattern, too short to be useful if stolen."""
     exp = int(time.time()) + expires_seconds
-    return _sign({"sub": subject, "exp": exp, "step": step})
+    return _sign({"sub": subject, "exp": exp, "step": step, "tv": version})
 
 
 def _sign(payload: dict) -> str:

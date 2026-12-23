@@ -27,6 +27,9 @@ class User(Base):
     # Claves de recuperación 2FA: lista JSON de hashes (se consumen al usarse).
     # Permiten entrar si el usuario pierde el móvil con el autenticador.
     totp_recovery: Mapped[list] = mapped_column(JSON, default=list)
+    # Generación de sesiones: viaja en cada token y subirla cierra todas las
+    # abiertas (ver services/auth.py::close_sessions).
+    token_version: Mapped[int] = mapped_column(Integer, default=0)
     # Brute-force guard: consecutive failures and an auto-expiring lockout.
     failed_attempts: Mapped[int] = mapped_column(Integer, default=0)
     locked_until: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)

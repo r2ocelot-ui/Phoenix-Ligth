@@ -12,5 +12,8 @@ def record(
     target: str | None = None,
     detail: dict | None = None,
 ) -> None:
-    db.add(AuditLog(username=username, action=action, target=target, detail=detail))
+    # El usuario de un login fallido lo escribe cualquiera, sin autenticarse:
+    # se recorta al ancho de la columna para que no pueda inflar la tabla.
+    db.add(AuditLog(username=username[:64], action=action,
+                    target=target[:64] if target else target, detail=detail))
     db.commit()

@@ -73,15 +73,26 @@ def _sign(payload: dict) -> str:
 def decode_access_token(token: str) -> dict:
     try:
         header_b64, payload_b64, sig_b64 = token.split(".")
+        signature = _b64url_decode(sig_b64)
     except ValueError as exc:
         raise TokenError("Malformed token") from exc
 
     signing_input = f"{header_b64}.{payload_b64}".encode()
     expected = hmac.new(settings.jwt_secret.encode(), signing_input, hashlib.sha256).digest()
-    if not hmac.compare_digest(expected, _b64url_decode(sig_b64)):
+    if not hmac.compare_digest(expected, signature):
         raise TokenError("Bad signature")
 
     payload = json.loads(_b64url_decode(payload_b64))
     if payload.get("exp", 0) < int(time.time()):
         raise TokenError("Token expired")
+    return payload
+
+
+def decode_session_token(token: str) -> dict:
+    """Como ``decode_access_token``, pero solo para sesiones completas. Los
+    retos intermedios del login (llevan ``step``) van firmados con la misma
+    clave: aceptarlos aquí equivale a saltarse el patrón y el 2FA."""
+    payload = decode_access_token(token)
+    if "step" in payload:
+        raise TokenError("Login challenge is not a session")
     return payload

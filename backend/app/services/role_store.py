@@ -5,8 +5,34 @@ this module so the cache is rehydrated atomically after each change.
 """
 from sqlalchemy.orm import Session
 
+from app.models.audit import AuditLog
 from app.models.role import Role
 from app.services import audit_log, ranks
+
+# Permisos creados después de la primera versión → rangos de serie que deben
+# recibirlos al actualizar una instalación existente.
+_NEW_PERMISSIONS: dict[str, tuple[str, ...]] = {
+    ranks.P_DATA_TRANSFER: ("ingeniero", "admin_proyecto"),
+}
+
+
+def _backfill_new_permissions(db: Session) -> None:
+    """Reparte cada permiso nuevo UNA sola vez. La marca vive en la auditoría
+    (append-only): sin ella, cada arranque devolvería el permiso a un rango al
+    que el admin se lo hubiera quitado."""
+    for perm, role_ids in _NEW_PERMISSIONS.items():
+        done = db.query(AuditLog.id).filter(
+            AuditLog.action == "role.backfill", AuditLog.target == perm).first()
+        if done:
+            continue
+        updated = []
+        for rid in role_ids:
+            row = db.get(Role, rid)
+            if row and row.is_builtin and perm not in (row.permissions or []):
+                row.permissions = sorted({*(row.permissions or []), perm})
+                updated.append(rid)
+        audit_log.record(db, username="system", action="role.backfill",
+                         target=perm, detail={"roles": updated})
 
 
 def seed_default_roles(db: Session) -> None:
@@ -31,14 +57,6 @@ def seed_default_roles(db: Session) -> None:
                 # Refresh cosmetic fields only.
                 row.label = default["label"]
                 row.description = default["description"]
-                # Backfill aditivo: si añadimos un permiso nuevo en código (ej.
-                # data:transfer), se incorpora a los rangos built-in que ya
-                # debían tenerlo. Nunca quitamos: las ediciones del admin sobre
-                # permisos preexistentes sobreviven al upgrade.
-                cur = set(row.permissions or [])
-                missing = set(perms) - cur
-                if missing:
-                    row.permissions = sorted(cur | missing)
             continue
         db.add(Role(
             id=rid,
@@ -50,6 +68,7 @@ def seed_default_roles(db: Session) -> None:
             is_owner=(rid == "owner"),
         ))
     db.commit()
+    _backfill_new_permissions(db)
     ranks.reload_ranks(db)
 
 

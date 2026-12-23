@@ -79,6 +79,8 @@ def deactivate_device(
     # El dispositivo hereda la visibilidad del proyecto de su cuadro: un
     # cabinet:manage de otra ciudad no puede desvincular hardware ajeno.
     cab = db.query(Cabinet).filter(Cabinet.code == device.cabinet_code).first()
+    if cab is None and not tenancy.is_global(actor):  # huérfano de otro cuadro ya borrado
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Dispositivo no encontrado")
     tenancy.ensure_visible(cab, actor)
     if not device.is_active:
         return {"ok": True, "already": True}

@@ -1,6 +1,18 @@
+import ipaddress
 from datetime import datetime
+from typing import Annotated
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field
+
+
+def _valid_ip(value: str) -> str:
+    try:
+        return str(ipaddress.ip_address(value.strip()))
+    except ValueError:
+        raise ValueError("no es una dirección IP válida") from None
+
+
+IpAddress = Annotated[str, AfterValidator(_valid_ip)]
 
 
 class IpBanRead(BaseModel):
@@ -14,13 +26,13 @@ class IpBanRead(BaseModel):
 
 
 class IpBanCreate(BaseModel):
-    ip: str = Field(..., min_length=2, max_length=64)
+    ip: IpAddress = Field(..., max_length=64)
     reason: str | None = Field(default=None, max_length=255)
     minutes: int | None = Field(default=None, ge=1, le=60 * 24 * 365)
 
 
 class WhitelistAdd(BaseModel):
-    ip: str = Field(..., min_length=2, max_length=64)
+    ip: IpAddress = Field(..., max_length=64)
 
 
 class SiegeToggle(BaseModel):

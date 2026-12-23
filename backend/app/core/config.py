@@ -56,6 +56,13 @@ class Settings(BaseSettings):
     ip_ban_window_minutes: int = 10
     ip_ban_duration_minutes: int = 30
 
+    # Proxies inversos cuyo X-Forwarded-For se cree (IP o CIDR). Si pones nginx
+    # o Traefik en OTRA máquina o contenedor, añade su IP: si no, todos los
+    # usuarios parecerán venir de ella y un solo baneo los dejaría fuera.
+    trusted_proxies: list[str] = ["127.0.0.1", "::1"]
+    # Tamaño máximo del cuerpo de una petición (CSV de importación, backups…).
+    max_body_mb: int = 10
+
     # Siege / lockdown mode — when on, only whitelisted IPs may connect.
     # Toggled from the panel by an Owner. Default off in env; runtime state
     # lives in the IpBan table via a sentinel row, see services/ip_guard.

@@ -1,5 +1,6 @@
 import csv
 import io
+import math
 from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, status
@@ -13,6 +14,7 @@ from app.models.circuit import Circuit
 from app.models.lightpoint import LightPoint
 from app.models.user import User
 from app.schemas.topology import (
+    CabinetRestore,
     CircuitCreate,
     CircuitRead,
     CircuitUpdate,
@@ -68,6 +70,16 @@ def _ensure_cabinet_visible(db: Session, actor: User, cabinet_code: str) -> None
             raise HTTPException(status.HTTP_404_NOT_FOUND, "Cuadro no encontrado")
         return
     tenancy.ensure_visible(cab, actor)
+
+
+def _ensure_circuit_in_cabinet(db: Session, circuit_id: int, cabinet_code: str) -> None:
+    """Una luminaria solo cuelga de un circuito de SU cuadro. Sin esto se podía
+    enganchar a un circuito de otra ciudad y alterar su potencia nominal, que es
+    la referencia de sus alarmas."""
+    circuit = db.get(Circuit, circuit_id)
+    if circuit is None or circuit.cabinet_code != cabinet_code:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY,
+                            "El circuito no pertenece a ese cuadro")
 
 
 @router.get("/topology")
@@ -335,6 +347,7 @@ def create_lightpoint(
     actor: User = Depends(require_permission(ranks.P_CABINET_MANAGE)),
 ) -> LightPoint:
     _ensure_cabinet_visible(db, actor, body.cabinet_code)
+    _ensure_circuit_in_cabinet(db, body.circuit_id, body.cabinet_code)
     point = LightPoint(**body.model_dump())
     db.add(point)
     db.commit()
@@ -352,10 +365,17 @@ class CsvImport(BaseModel):
     csv: str
 
 
+# El export antepone ' a los textos que Excel ejecutaría como fórmula
+# (downloadCSV en app.js); al reimportar se deshace.
+_FORMULA_CHARS = ("=", "+", "-", "@")
+
+
 def _g(row: dict, *keys: str) -> str:
     """Primer valor no vacío entre varias cabeceras posibles (tolera acentos)."""
     for k in keys:
         v = (row.get(k) or "").strip()
+        if v[:1] == "'" and v[1:2] in _FORMULA_CHARS:
+            v = v[1:]
         if v:
             return v
     return ""
@@ -410,6 +430,9 @@ def import_lightpoints(
                 power = float(_g(row, "W") or 0)
             except ValueError:
                 power = 0.0
+            if not math.isfinite(power) or power < 0:
+                errors.append(f"fila {i}: potencia W no válida")
+                continue
             fields = {
                 "circuit_id": circ.id,
                 "phase": _g(row, "Fase") or "L1",
@@ -460,6 +483,8 @@ def update_lightpoint(
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Light point not found")
     _ensure_cabinet_visible(db, actor, point.cabinet_code)
     old_circuit_id = point.circuit_id
+    if body.circuit_id is not None and body.circuit_id != old_circuit_id:
+        _ensure_circuit_in_cabinet(db, body.circuit_id, point.cabinet_code)
     for key, value in body.model_dump(exclude_unset=True).items():
         setattr(point, key, value)
     db.commit()
@@ -576,16 +601,6 @@ def backup_cabinet(
     return payload
 
 
-class CabinetRestore(BaseModel):
-    """JSON crudo del backup. Lo validamos campo a campo en el endpoint
-    (es más permisivo que un schema estricto: aceptamos archivos viejos
-    siempre que la `schema_version` no supere la nuestra)."""
-    schema_version: int | None = None
-    cabinet: dict | None = None
-    circuits: list[dict] | None = None
-    lightpoints: list[dict] | None = None
-
-
 @router.post("/cabinets/{cabinet_code}/restore")
 def restore_cabinet(
     cabinet_code: str,
@@ -617,80 +632,57 @@ def restore_cabinet(
     # configuración, no solo mover datos).
     cab_meta_applied = False
     if body.cabinet and ranks.has_permission(actor, ranks.P_CABINET_MANAGE):
-        for k in ("name", "zone", "color", "dimming_mode", "street_profile"):
-            v = body.cabinet.get(k)
-            if v is not None:
-                setattr(cab, k, v)
+        for k, v in body.cabinet.model_dump(exclude_none=True).items():
+            setattr(cab, k, v)
         cab_meta_applied = True
 
     # Circuitos: upsert por (cabinet_code, number).
+    existing = {c.number: c for c in
+                db.query(Circuit).filter(Circuit.cabinet_code == cabinet_code).all()}
     circuits_created = circuits_updated = 0
-    circuit_id_by_number: dict[int, int] = {}
-    for raw in (body.circuits or []):
-        try:
-            cnum = int(raw.get("number"))
-        except (TypeError, ValueError):
-            continue
-        ci = db.query(Circuit).filter(
-            Circuit.cabinet_code == cabinet_code, Circuit.number == cnum
-        ).first()
-        fields = {k: raw.get(k) for k in ("name", "color", "phase") if raw.get(k) is not None}
+    for raw in body.circuits:
+        fields = raw.model_dump(exclude_none=True)
+        ci = existing.get(raw.number)
         if ci:
             for k, v in fields.items():
                 setattr(ci, k, v)
             circuits_updated += 1
         else:
-            ci = Circuit(cabinet_code=cabinet_code, number=cnum, **fields)
-            db.add(ci); db.flush()
+            ci = existing[raw.number] = Circuit(cabinet_code=cabinet_code, **fields)
+            db.add(ci)
             circuits_created += 1
-        circuit_id_by_number[cnum] = ci.id
-
-    # Asegura que los circuitos referenciados por las luminarias existen
-    # aunque el JSON no los listara (compat con backups parciales / CSV viejo).
-    for raw in (body.lightpoints or []):
-        cnum = raw.get("circuit_number")
-        if cnum is None or cnum in circuit_id_by_number:
-            continue
-        ci = db.query(Circuit).filter(
-            Circuit.cabinet_code == cabinet_code, Circuit.number == int(cnum)
-        ).first()
-        if ci is None:
-            ci = Circuit(cabinet_code=cabinet_code, number=int(cnum), name="")
-            db.add(ci); db.flush()
+    # Circuitos que solo aparecen citados por una luminaria (backup parcial).
+    for raw in body.lightpoints:
+        if raw.circuit_number is not None and raw.circuit_number not in existing:
+            ci = existing[raw.circuit_number] = Circuit(
+                cabinet_code=cabinet_code, number=raw.circuit_number, name="")
+            db.add(ci)
             circuits_created += 1
-        circuit_id_by_number[int(cnum)] = ci.id
+    db.flush()  # asigna ids a los nuevos
 
     # Luminarias: upsert por (cabinet_code, number).
+    points = {p.number: p for p in
+              db.query(LightPoint).filter(LightPoint.cabinet_code == cabinet_code).all()}
     lp_created = lp_updated = 0
     errors: list[str] = []
     affected_circuits: set[int] = set()
-    for raw in (body.lightpoints or []):
-        try:
-            num = int(raw.get("number"))
-        except (TypeError, ValueError):
-            errors.append(f"luminaria sin número: {raw!r:.80s}")
+    for raw in body.lightpoints:
+        if raw.circuit_number is None:
+            errors.append(f"luminaria {raw.number}: sin circuit_number")
             continue
-        cnum = raw.get("circuit_number")
-        if cnum is None or int(cnum) not in circuit_id_by_number:
-            errors.append(f"luminaria {num}: circuit_number {cnum!r} no encontrado")
-            continue
-        cid = circuit_id_by_number[int(cnum)]
-        # `number` viaja en fields (está en _LP_BACKUP_FIELDS); el kwarg
-        # explícito iría duplicado, así que solo lo paso como name/clave única.
-        fields = {f: raw.get(f) for f in _LP_BACKUP_FIELDS if f in raw and raw.get(f) is not None}
-        fields["circuit_id"] = cid
-        fields["number"] = num
-        lp = db.query(LightPoint).filter(
-            LightPoint.cabinet_code == cabinet_code, LightPoint.number == num
-        ).first()
+        fields = raw.model_dump(exclude_none=True, include=set(_LP_BACKUP_FIELDS))
+        fields["circuit_id"] = existing[raw.circuit_number].id
+        affected_circuits.add(fields["circuit_id"])
+        lp = points.get(raw.number)
         if lp:
+            affected_circuits.add(lp.circuit_id)  # el de origen, si cambia
             for k, v in fields.items():
                 setattr(lp, k, v)
             lp_updated += 1
         else:
-            db.add(LightPoint(cabinet_code=cabinet_code, **fields))
+            lp = points[raw.number] = LightPoint(cabinet_code=cabinet_code, **fields)
+            db.add(lp)
             lp_created += 1
-        affected_circuits.add(cid)
 
     db.commit()
     for cid in affected_circuits:

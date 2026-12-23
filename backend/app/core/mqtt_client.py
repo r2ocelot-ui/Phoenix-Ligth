@@ -209,10 +209,15 @@ class MQTTBus:
 
     async def _dispatch(self, message: aiomqtt.Message) -> None:
         topic = str(message.topic)
-        if topic.endswith("/telemetry"):
-            await self._handle_telemetry(message)
-        elif topic.endswith("/status"):
-            await self._handle_status(message)
+        try:
+            if topic.endswith("/telemetry"):
+                await self._handle_telemetry(message)
+            elif topic.endswith("/status"):
+                await self._handle_status(message)
+        except Exception:  # noqa: BLE001
+            # Un mensaje que falle no puede matar la tarea que escucha a TODOS
+            # los cuadros: nadie la vuelve a levantar.
+            log.exception("Error procesando mensaje MQTT en %s", topic)
 
     async def _handle_telemetry(self, message: aiomqtt.Message) -> None:
         try:
@@ -221,12 +226,21 @@ class MQTTBus:
         except Exception as exc:  # noqa: BLE001
             log.error("Bad telemetry payload on %s: %s", message.topic, exc)
             return
+        # El broker autoriza por topic (ACL), así que manda el topic: sin esto
+        # un cuadro comprometido suplanta a otro cambiando el cuerpo.
+        topic_cabinet = str(message.topic).split("/")[-2]
+        if measurement.cabinet_id != topic_cabinet:
+            log.warning("Telemetría rechazada: %s publica como %s",
+                        topic_cabinet, measurement.cabinet_id)
+            return
         await self.ingest(measurement)
 
     async def _handle_status(self, message: aiomqtt.Message) -> None:
         try:
             payload = json.loads(message.payload) if message.payload else {}
-        except json.JSONDecodeError:
+        except ValueError:
+            return
+        if not isinstance(payload, dict):
             return
 
         cabinet_id = str(message.topic).split("/")[-2]
@@ -378,7 +392,11 @@ class MQTTBus:
                 mode = (cfg or {}).get("mode", "schedule")
                 if mode == "manual":
                     continue  # el operario tiene el control; no lo pisamos
-                level = self._auto_level_for(cabinet_id, cfg, mode)
+                try:
+                    level = self._auto_level_for(cabinet_id, cfg, mode)
+                except Exception:  # noqa: BLE001 — un cuadro mal configurado no para al resto
+                    log.exception("Dimming automático fallido en %s", cabinet_id)
+                    continue
                 self.record_command(cabinet_id, dim=level)
                 await self._safe_publish(
                     f"phoenix/cabinets/{cabinet_id}/cmd/dim", {"level": level}

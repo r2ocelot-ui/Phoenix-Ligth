@@ -12,7 +12,7 @@ from fastapi.security import OAuth2PasswordBearer
 from sqlalchemy.orm import Session
 
 from app.core.database import get_db
-from app.core.security import TokenError, decode_access_token
+from app.core.security import TokenError, decode_session_token
 from app.models.user import User
 from app.schemas.user import UserDetail
 from app.services import ranks
@@ -29,7 +29,7 @@ def get_current_user(
         headers={"WWW-Authenticate": "Bearer"},
     )
     try:
-        payload = decode_access_token(token)
+        payload = decode_session_token(token)
     except TokenError:
         raise cred_exc
     user = db.query(User).filter(User.username == payload.get("sub")).first()

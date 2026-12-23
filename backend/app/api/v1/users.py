@@ -48,14 +48,14 @@ def _get(db: Session, user_id: int, actor: User | None = None) -> User:
 
 
 def _ensure_manageable(actor: User, user: User) -> None:
-    """Anti-escalado: solo se pueden resetear las credenciales de un usuario de
-    rango ESTRICTAMENTE inferior al del actor — ni de un igual, ni de uno
+    """Anti-escalado: solo se gestionan credenciales, rango y permisos de un
+    usuario de rango ESTRICTAMENTE inferior al del actor — ni de un igual, ni de uno
     superior, ni de uno mismo por esta vía (para eso está el autoservicio en
     ``/auth/*``). Evita que un admin de proyecto secuestre la cuenta del owner."""
     if ranks.rank_level(user.rank) >= ranks.rank_level(actor.rank):
         raise HTTPException(
             status.HTTP_403_FORBIDDEN,
-            "No puedes gestionar las credenciales de un usuario de tu mismo rango o superior",
+            "No puedes gestionar a un usuario de tu mismo rango o superior",
         )
 
 
@@ -229,6 +229,9 @@ def update_profile(
     internas). PATCH parcial: solo toca los campos enviados. Las notas y el DNI
     son datos sensibles, por eso vive bajo ``user:manage`` y queda auditado."""
     user = _get(db, user_id, actor)
+    if ranks.rank_level(user.rank) > ranks.rank_level(actor.rank):
+        raise HTTPException(status.HTTP_403_FORBIDDEN,
+                            "No puedes editar la ficha de un usuario de rango superior")
     data = body.model_dump(exclude_unset=True)
     for field, value in data.items():
         setattr(user, field, (value or "").strip())
@@ -308,6 +311,7 @@ def promote(
     actor: User = Depends(require_permission(ranks.P_USER_MANAGE)),
 ) -> User:
     user = _get(db, user_id, actor)
+    _ensure_manageable(actor, user)
     info = ranks.promotion_eligibility(user)
     if not info.get("next_rank") or not info.get("eligible"):
         raise HTTPException(status.HTTP_409_CONFLICT, f"Not eligible for promotion: {info}")
@@ -345,6 +349,15 @@ def set_permissions(
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, f"Unknown permissions: {unknown}")
 
     user = _get(db, user_id, actor)
+    _ensure_manageable(actor, user)
+    # Conceder = añadir un extra o levantar una denegación. Lo que ya tenía
+    # concedido por alguien superior no bloquea el guardado.
+    granted = (set(body.extra_permissions) - set(user.extra_permissions or [])) | (
+        set(user.denied_permissions or []) - set(body.denied_permissions))
+    missing = sorted(p for p in granted if not ranks.has_permission(actor, p))
+    if missing:
+        raise HTTPException(status.HTTP_403_FORBIDDEN,
+                            f"No puedes conceder permisos que tú no tienes: {', '.join(missing)}")
     user.extra_permissions = list(body.extra_permissions)
     user.denied_permissions = list(body.denied_permissions)
     db.commit()

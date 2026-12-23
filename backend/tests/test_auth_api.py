@@ -454,12 +454,14 @@ def test_security_feed_is_admin_only(client):
     assert client.get("/api/v1/audit/security", headers=_auth(boss)).status_code == 200
 
 
-def test_ip_ban_blocks_subsequent_requests(client):
+def test_ip_ban_blocks_subsequent_requests(client, monkeypatch):
+    from app.services import ip_guard
+    monkeypatch.setattr(ip_guard, "client_ip", lambda _: "203.0.113.50")
     _register(client, "boss")
     boss = _token(client, "boss")
     # Ban the client's IP for an hour.
     r = client.post("/api/v1/security/bans",
-                    json={"ip": "testclient", "reason": "pruebas", "minutes": 60},
+                    json={"ip": "203.0.113.50", "reason": "pruebas", "minutes": 60},
                     headers=_auth(boss))
     assert r.status_code == 201, r.text
     # Any further request from this IP is 403, including login.
@@ -619,6 +621,7 @@ def test_seed_default_roles_backfills_new_permissions(client):
     assert ranks.P_DATA_TRANSFER in perms
     # Y el live cache también lo refleja, así require_permission lo respeta.
     assert ranks.P_DATA_TRANSFER in ranks.RANKS["ingeniero"]["permissions"]
+    assert "audit:read" not in perms
 
 
 def test_role_editor_creates_and_uses_custom_role(client):
@@ -844,7 +847,9 @@ def test_profile_edit_requires_user_manage(client):
     assert r.status_code == 403
 
 
-def test_last_login_ip_recorded(client):
+def test_last_login_ip_recorded(client, monkeypatch):
+    from app.services import ip_guard
+    monkeypatch.setattr(ip_guard, "_is_trusted_proxy", lambda ip: ip == "testclient")
     _register(client, "boss")
     # Login completo (sin PIN/patrón → un paso) detrás de un proxy simulado.
     r = client.post("/api/v1/auth/login",

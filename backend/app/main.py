@@ -9,7 +9,8 @@ from pathlib import Path
 
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import RedirectResponse
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
@@ -17,7 +18,10 @@ from sqlalchemy.orm import Session
 from app.api.v1 import alarms, audit, auth, cabinets, control, devices, license, projects, realtime, roles, security, tariff, topology, users
 from app.core.config import settings
 from app.core.database import SessionLocal, get_db, init_db
+from app.core.body_limit import BodySizeLimitMiddleware
 from app.core.mqtt_client import bus
+from app.core.security import verify_password
+from app.models.user import User
 from app.services import ip_guard, role_store
 from app.services.seed import seed_demo_admin, seed_demo_cabinets
 
@@ -37,9 +41,9 @@ def _check_production_safety() -> None:
     if settings.demo_mode:
         return
     problems: list[str] = []
-    if settings.jwt_secret == DEFAULT_JWT_SECRET:
+    if settings.jwt_secret == DEFAULT_JWT_SECRET or len(settings.jwt_secret) < 24:
         problems.append(
-            "PHOENIX_JWT_SECRET sigue en el valor por defecto. "
+            "PHOENIX_JWT_SECRET sigue en el valor por defecto o es demasiado corto. "
             "Genera una clave aleatoria larga y exporta PHOENIX_JWT_SECRET."
         )
     if not settings.lockout_enabled:
@@ -51,11 +55,24 @@ def _check_production_safety() -> None:
         raise RuntimeError("Configuración insegura para producción:\n - " + "\n - ".join(problems))
 
 
+def _check_demo_owner(db: Session) -> None:
+    """La cuenta demo sobrevive en la BD al apagar el modo demo, y su contraseña
+    es pública (viene en el código y en el arranque)."""
+    demo = db.query(User).filter(User.username == settings.demo_admin_username).first()
+    if demo and demo.is_active and verify_password(settings.demo_admin_password, demo.password_hash):
+        raise RuntimeError(
+            f"El usuario de demostración '{demo.username}' conserva su contraseña pública. "
+            "Arranca en modo demo, cámbiala desde el panel y vuelve a apagar el modo demo."
+        )
+
+
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     _check_production_safety()
     init_db()
     with SessionLocal() as db:
+        if not settings.demo_mode:
+            _check_demo_owner(db)
         # Seed the editable role catalogue on first boot, then hydrate the
         # in-memory RANKS view from the table. Runs in every mode (not just
         # demo) so the editor has something to show out of the box.
@@ -108,6 +125,8 @@ async def ip_guard_dependency(
 app = FastAPI(title=settings.app_name, version="0.1.0", lifespan=lifespan)
 _HTTP_GUARD = [Depends(ip_guard_dependency)]
 
+app.add_middleware(BodySizeLimitMiddleware, max_bytes=settings.max_body_mb * 1024 * 1024)
+
 # Open CORS by default so integrator dashboards (ETRA/SICE Smart City portals)
 # can call the API from a browser. Tighten via PHOENIX_CORS_ORIGINS in prod.
 app.add_middleware(
@@ -128,12 +147,16 @@ app.add_middleware(
 # es script, no style). Eso queda como pulido a futuro.
 _CSP = (
     "default-src 'self'; "
-    "script-src 'self' https://unpkg.com https://cdnjs.cloudflare.com; "
+    # Ficheros exactos, no el dominio: unpkg/cdnjs sirven cualquier paquete, así
+    # que permitir el host entero deja a un atacante cargar el suyo.
+    "script-src 'self' https://unpkg.com/leaflet@1.9.4/dist/leaflet.js "
+    "https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js; "
     "style-src 'self' 'unsafe-inline' https://unpkg.com https://fonts.googleapis.com; "
     "font-src 'self' https://fonts.gstatic.com; "
     "img-src 'self' data: https://*.basemaps.cartocdn.com https://*.tile.openstreetmap.org "
     "https://server.arcgisonline.com https://unpkg.com; "
     "connect-src 'self' ws: wss: https://nominatim.openstreetmap.org; "
+    "frame-src 'none'; "
     "frame-ancestors 'self'; "
     "base-uri 'self'; "
     "form-action 'self'; "
@@ -152,6 +175,15 @@ async def _security_headers(request, call_next):
     response.headers.setdefault("X-Frame-Options", "SAMEORIGIN")
     response.headers.setdefault("Content-Security-Policy", _CSP)
     return response
+
+
+@app.exception_handler(RequestValidationError)
+async def _validation_error(_: Request, exc: RequestValidationError) -> JSONResponse:
+    """Errores 422 sin devolver el dato recibido: podía ser una contraseña, y un
+    Infinity en él convertía el 422 en un 500."""
+    return JSONResponse(status_code=422, content={"detail": [
+        {"loc": list(e["loc"]), "msg": e["msg"].removeprefix("Value error, "), "type": e["type"]}
+        for e in exc.errors()]})
 
 
 app.include_router(auth.router, prefix=settings.api_v1_prefix, dependencies=_HTTP_GUARD)

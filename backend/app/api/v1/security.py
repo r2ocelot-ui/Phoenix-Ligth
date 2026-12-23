@@ -46,6 +46,8 @@ def remove_ban(
     db: Session = Depends(get_db),
     actor: User = Depends(require_permission(ranks.P_USER_MANAGE)),
 ):
+    if ip_guard.is_reserved(ip):
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "IP no válida")
     removed = ip_guard.unban(db, ip, by=actor.username)
     return {"removed": removed}
 

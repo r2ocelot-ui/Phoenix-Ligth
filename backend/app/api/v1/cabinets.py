@@ -89,7 +89,11 @@ def cabinet_sun(
     if cabinet.latitude is None or cabinet.longitude is None:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY,
                             "El cuadro no tiene coordenadas configuradas")
-    target = _date.fromisoformat(date) if date else _date.today()
+    try:
+        target = _date.fromisoformat(date) if date else _date.today()
+    except ValueError:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY,
+                            "Fecha 'date' inválida (usa AAAA-MM-DD)")
     sr = sun.sunrise_utc(target, cabinet.latitude, cabinet.longitude)
     ss = sun.sunset_utc(target, cabinet.latitude, cabinet.longitude)
     return {

@@ -1,8 +1,10 @@
 from datetime import datetime, timezone
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 
 class Measurement(BaseModel):
+    model_config = ConfigDict(allow_inf_nan=False)
+
     cabinet_id: str = Field(..., examples=["CAB-001"])
     timestamp: datetime = Field(
         default_factory=lambda: datetime.now(timezone.utc),

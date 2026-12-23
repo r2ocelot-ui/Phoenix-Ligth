@@ -44,13 +44,14 @@ def allow_telemetry(
     with SessionLocal() as db:
         device = get_device_for_cabinet(db, cabinet_code)
         if device is None:
-            if strict and serial:
+            if not strict:
+                return True, "unbound"
+            if serial:
                 audit_log.record(
                     db, username="system", action="security.device_unknown",
                     target=cabinet_code, detail={"serial": serial},
                 )
-                return False, "unbound_strict"
-            return True, "unbound"
+            return False, "unbound_strict"
 
         if not serial:
             if strict:

@@ -12,6 +12,7 @@ Three layers, ordered cheap-to-expensive:
 3. ``ban()`` / ``unban()`` / ``list_bans()`` — manual gestion from the
    admin panel, audited.
 """
+import ipaddress
 from collections import deque
 from datetime import datetime, timedelta, timezone
 
@@ -34,14 +35,33 @@ def _now() -> datetime:
     return datetime.now(timezone.utc)
 
 
+def _is_trusted_proxy(ip: str) -> bool:
+    try:
+        addr = ipaddress.ip_address(ip)
+        return any(addr in ipaddress.ip_network(net, strict=False)
+                   for net in settings.trusted_proxies)
+    except ValueError:
+        return False
+
+
 def client_ip(request: Request) -> str:
-    """Best-effort client IP. Respects a single X-Forwarded-For hop so the
-    reverse proxy in front of FastAPI (if any) doesn't pin every request to
-    127.0.0.1. Production should set this header from a trusted proxy only."""
-    fwd = request.headers.get("x-forwarded-for")
-    if fwd:
-        return fwd.split(",")[0].strip()
-    return request.client.host if request.client else "?"
+    """IP real del cliente. ``X-Forwarded-For`` lo escribe quien quiera, así que
+    solo se lee si la conexión viene de un proxy de ``settings.trusted_proxies``,
+    y de derecha a izquierda: cada proxy añade al final la IP que él vio."""
+    peer = request.client.host if request.client else "?"
+    if not _is_trusted_proxy(peer):
+        return peer
+    hops = [h.strip() for h in request.headers.get("x-forwarded-for", "").split(",") if h.strip()]
+    for hop in reversed(hops):
+        if not _is_trusted_proxy(hop):
+            return hop
+    return peer
+
+
+def is_reserved(ip: str) -> bool:
+    """Filas-bandera de la banlist (asedio, whitelist): no son IPs y tienen sus
+    propios endpoints con sus propios permisos."""
+    return ip == SIEGE_FLAG_IP or ip.startswith(WHITELIST_PREFIX)
 
 
 def _active_ban(db: Session, ip: str) -> IpBan | None:
